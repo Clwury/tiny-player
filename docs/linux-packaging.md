@@ -6,7 +6,7 @@ glibc 2.39 是发布基线，包内所有 ELF 的实际版本需求均不得高�
 
 ## 构建
 
-需要能够运行 Linux amd64 容器的 Docker、网络连接以及充足的磁盘空间。
+需要 Git、能够运行 Linux amd64 容器的 Docker、网络连接以及充足的磁盘空间。
 首次构建需要下载工具链、原生源码和 Cargo 依赖。
 
 ```sh
@@ -24,8 +24,8 @@ glibc 2.39 是发布基线，包内所有 ELF 的实际版本需求均不得高�
 
 打包入口只执行 release 构建、依赖收集、ELF 检查和打包；开发检查单独运行。
 默认复用同一已审计 payload，同时输出 tar.gz 与 AppImage，不重复构建应用或改变宿主库排除策略。
-本地构建的依赖版本由 `Cargo.lock`、`packaging/linux/build-native.sh` 和 `build-ffmpeg.sh` 固定：
-FFmpeg 9.0.2、libplacebo API 365 开发快照
+本地构建按版本号选择 FFmpeg `n9` 系列最新稳定标签，将对应提交通过 `FFMPEG_REF` 传给
+Docker，并按该提交区分 Cargo 编译缓存。libplacebo 固定为 API 365 开发快照
 `8c5b8d2fe001336f807a662394d90af396755f20`、Vulkan-Headers 1.4.363；Rust 为 1.97.0。
 该 libplacebo 提交包含 `vkGetDeviceQueue2` 及外部设备队列创建 flags 导入修复，
 用于避免 FFmpeg 9 与 RADV 内部同步队列组合在首次渲染时提交空 `VkQueue`。
@@ -57,8 +57,8 @@ libudev 及其链接依赖并执行相同的 ELF 审计；运行时由用户会�
 Linux 上传前校验 tar.gz 与 AppImage 的 SHA256；artifact 保留 7 天。GitHub 的手动运行
 入口需要默认分支已包含此 workflow。
 
-Linux CI 每次按版本号选择 FFmpeg `n9` 系列最新稳定发布标签，解析其对应提交，
-并通过 Docker 构建参数 `FFMPEG_REF` 固定本次构建源码。Buildx 使用 GitHub Actions 的
+发布检查使用与本地相同的脚本解析 FFmpeg 标签和提交。Linux CI 通过 Docker 构建参数
+`FFMPEG_REF` 使用该提交，Windows CI 使用标签对应发行分支的预编译包。Buildx 使用 GitHub Actions 的
 `type=gha` 缓存持久化原生构建层；FFmpeg 是独立层，源码更新不重建 Rust 工具链、
 Vulkan-Headers 或 libplacebo。
 已加载的构建镜像通过 `package-linux.sh --skip-image-build` 用于打包，避免再次构建镜像。

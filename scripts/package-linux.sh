@@ -11,6 +11,7 @@ Environment: CONTAINER_ENGINE (docker), BUILD_JOBS (4),
              TINY_LINUX_IMAGE (tiny-player-builder:glibc2.39),
              TINY_APPIMAGE_REPOSITORY (GitHub owner/repository; defaults to Cargo.toml)
 --skip-image-build uses an already built image (for CI's cached Buildx build).
+Building the image requires Git to resolve the latest stable FFmpeg n9 release.
 EOF
     exit 0
 fi
@@ -30,7 +31,11 @@ build_jobs=${BUILD_JOBS:-4}
 command -v "$engine" >/dev/null
 mkdir -p "$repo_dir/dist" "$repo_dir/target/linux-x86_64-glibc2.39"
 if [[ $skip_image_build == 0 ]]; then
-    "$engine" build --platform linux/amd64 --tag "$builder_image" "$repo_dir/packaging/linux"
+    ffmpeg_release=$(bash "$repo_dir/scripts/resolve-ffmpeg-release.sh")
+    read -r ffmpeg_tag ffmpeg_commit <<< "$ffmpeg_release"
+    printf 'FFmpeg release %s (%s)\n' "$ffmpeg_tag" "$ffmpeg_commit"
+    "$engine" build --platform linux/amd64 --tag "$builder_image" \
+        --build-arg "FFMPEG_REF=$ffmpeg_commit" "$repo_dir/packaging/linux"
 fi
 "$engine" run --rm --interactive --platform linux/amd64 --user "$(id -u):$(id -g)" \
     --workdir /build \

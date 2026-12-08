@@ -34,8 +34,9 @@
   （MSYS2 包版本 `1~1.4.363.0-1`），SPIRV-Tools 为 `3~1.4.363.0-1`。
 - libclang 18.1.1，用于项目和 ffmpeg-sys-next 的 bindgen。
 
-`master` 推送的 GitHub Actions 发布每次下载 BtbN `latest` 的 **FFmpeg 9.0 LGPL shared**
-x64 构建及上游 `checksums.sha256`，校验后生成 `target/windows-x86_64/native-lock.json`。
+GitHub Actions 的 Windows 作业从发布检查取得 FFmpeg `n9` 系列最新稳定标签，按主次版本
+选择相应的 BtbN 发行分支。作业下载此分支的最新 **x64 LGPL shared** 包及上游
+`checksums.sha256`，核对 SHA256 和 SDK 版本所属分支，再生成 `target/windows-x86_64/native-lock.json`。
 环境变量 `TINY_WINDOWS_NATIVE_LOCK` 指定本次构建使用的依赖清单，不修改仓库中锁定的
 本地开发版本。工具和 MSYS2 依赖继续固定；运行时清单记录实际 FFmpeg 版本、SHA256
 和源码位置，并随 ZIP 保存。Cargo 缓存按 FFmpeg SHA256 区分，避免复用旧头文件的绑定。

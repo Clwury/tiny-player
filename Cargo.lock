@@ -6126,7 +6126,7 @@ dependencies = [
 
 [[package]]
 name = "tiny-playback"
-version = "0.1.8-rc.5"
+version = "0.1.8-rc.6"
 dependencies = [
  "anyhow",
  "bindgen 0.72.1",
@@ -6144,7 +6144,7 @@ dependencies = [
 
 [[package]]
 name = "tiny-player"
-version = "0.1.8-rc.5"
+version = "0.1.8-rc.6"
 dependencies = [
  "anyhow",
  "ashpd",

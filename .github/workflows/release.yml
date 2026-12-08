@@ -23,6 +23,8 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
+      ffmpeg_tag: ${{ steps.ffmpeg.outputs.tag }}
+      ffmpeg_commit: ${{ steps.ffmpeg.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -54,6 +56,13 @@ jobs:
             echo "::error::Tag $RELEASE_TAG already exists. Update Cargo.toml and Cargo.lock before releasing."
             exit 1
           fi
+      - name: Resolve latest FFmpeg n9 release
+        id: ffmpeg
+        run: |
+          release=$(bash scripts/resolve-ffmpeg-release.sh)
+          read -r tag commit <<< "$release"
+          printf 'FFmpeg release %s (%s)\n' "$tag" "$commit"
+          printf 'tag=%s\ncommit=%s\n' "$tag" "$commit" >> "$GITHUB_OUTPUT"
       - name: Install Rust
         run: |
           rustup toolchain install 1.97.0 --profile minimal --component rustfmt
@@ -85,27 +94,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Resolve latest FFmpeg n9 release
-        id: ffmpeg
-        run: |
-          set -euo pipefail
-          refs=$(git ls-remote --tags https://github.com/FFmpeg/FFmpeg.git 'refs/tags/n9*')
-          tag=$(printf '%s\n' "$refs" | awk '
-            $2 ~ /^refs\/tags\/n9(\.[0-9]+){1,2}$/ {
-              sub(/^refs\/tags\//, "", $2)
-              print $2
-            }
-          ' | sort -V | tail -n 1)
-          [[ $tag =~ ^n9(\.[0-9]+){1,2}$ ]]
-          commit=$(printf '%s\n' "$refs" | awk -v ref="refs/tags/$tag" '
-            $2 == ref { tag_commit = $1 }
-            $2 == ref "^{}" { peeled_commit = $1 }
-            END { print peeled_commit ? peeled_commit : tag_commit }
-          ')
-          [[ $commit =~ ^[0-9a-f]{40}$ ]]
-          echo "FFmpeg release: $tag ($commit)"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v4
       - name: Build native dependencies with persistent Docker layers
         uses: docker/build-push-action@v7
@@ -114,15 +102,15 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: ${{ env.TINY_LINUX_IMAGE }}
-          build-args: FFMPEG_REF=${{ steps.ffmpeg.outputs.commit }}
+          build-args: FFMPEG_REF=${{ needs.checks.outputs.ffmpeg_commit }}
           cache-from: type=gha,version=2,scope=linux-native-glibc2.39
           cache-to: type=gha,version=2,scope=linux-native-glibc2.39,mode=max
       - name: Cache Linux Cargo build
         uses: actions/cache@v6
         with:
           path: target/linux-x86_64-glibc2.39
-          key: linux-cargo-${{ hashFiles('packaging/linux/Dockerfile', 'packaging/linux/build-*.sh') }}-${{ steps.ffmpeg.outputs.commit }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: linux-cargo-${{ hashFiles('packaging/linux/Dockerfile', 'packaging/linux/build-*.sh') }}-${{ steps.ffmpeg.outputs.commit }}-
+          key: linux-cargo-${{ hashFiles('packaging/linux/Dockerfile', 'packaging/linux/build-*.sh') }}-${{ needs.checks.outputs.ffmpeg_commit }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: linux-cargo-${{ hashFiles('packaging/linux/Dockerfile', 'packaging/linux/build-*.sh') }}-${{ needs.checks.outputs.ffmpeg_commit }}-
       - name: Run Linux tests and Clippy
         run: |
           mkdir -p target/linux-x86_64-glibc2.39
@@ -195,21 +183,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Rust installation failed.' }
           rustup default 1.98.1-x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain selection failed.' }
-      - name: Download and verify latest FFmpeg 9.0 LGPL shared build
+      - name: Download and verify FFmpeg LGPL shared build for the selected branch
         id: ffmpeg
         env:
           GH_TOKEN: ${{ github.token }}
+          FFMPEG_TAG: ${{ needs.checks.outputs.ffmpeg_tag }}
         run: |
-          $downloads = Join-Path $env:RUNNER_TEMP 'ffmpeg-latest'
-          gh release download latest --repo BtbN/FFmpeg-Builds `
-            --pattern ffmpeg-n9.0-latest-win64-lgpl-shared-9.0.zip `
-            --pattern checksums.sha256 --dir $downloads
-          if ($LASTEXITCODE -ne 0) { throw 'Latest FFmpeg download failed.' }
-          $buildCommit = gh api repos/BtbN/FFmpeg-Builds/commits/latest --jq .sha
-          if ($LASTEXITCODE -ne 0) { throw 'FFmpeg build recipe resolution failed.' }
-          python scripts/resolve_windows_ffmpeg.py --downloads $downloads `
-            --build-commit $buildCommit --output $env:TINY_WINDOWS_NATIVE_LOCK
-          if ($LASTEXITCODE -ne 0) { throw 'FFmpeg checksum or metadata verification failed.' }
+          python -B scripts/resolve_windows_ffmpeg.py --tag $env:FFMPEG_TAG --output $env:TINY_WINDOWS_NATIVE_LOCK
+          if ($LASTEXITCODE -ne 0) { throw 'FFmpeg SDK preparation failed.' }
       - name: Cache Windows Cargo build
         uses: actions/cache@v6
         with:

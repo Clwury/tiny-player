@@ -13,6 +13,76 @@ NATIVE_PKG_CONFIG = "/opt/tiny-player/lib/pkgconfig:/opt/tiny-player/share/pkgco
 
 
 @unittest.skipUnless(
+    sys.platform.startswith("linux") and platform.machine() == "x86_64",
+    "requires Linux x86_64",
+)
+class LinuxPackageFFmpegTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="tiny-package-ffmpeg-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.checkout = self.root / "checkout with spaces"
+        (self.checkout / "scripts").mkdir(parents=True)
+        for name in ("package-linux.sh", "resolve-ffmpeg-release.sh"):
+            shutil.copy2(ROOT / "scripts" / name, self.checkout / "scripts" / name)
+        tools = self.root / "tools"
+        tools.mkdir()
+        git = tools / "git"
+        git.write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$FFMPEG_TEST_REFS\"\n"
+        )
+        git.chmod(0o755)
+        engine = tools / "container-engine"
+        engine.write_text(f"#!{sys.executable}\n" + '''
+import os, sys
+from pathlib import Path
+
+if sys.argv[1] == "build":
+    Path(os.environ["FFMPEG_TEST_BUILD"]).write_text("\\n".join(sys.argv[2:]))
+elif sys.argv[1] != "run":
+    raise SystemExit(f"Unexpected container command: {sys.argv[1]}")
+''')
+        engine.chmod(0o755)
+        self.build = self.root / "build-arguments"
+        self.environment = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
+                                CONTAINER_ENGINE=str(engine), FFMPEG_TEST_BUILD=str(self.build))
+
+    def package(self, refs):
+        return subprocess.run(
+            ["bash", str(self.checkout / "scripts/package-linux.sh")],
+            cwd=self.root, env=dict(self.environment, FFMPEG_TEST_REFS=refs),
+            capture_output=True, text=True, timeout=10,
+        )
+
+    def test_build_passes_the_latest_stable_tags_commit_to_docker(self):
+        commit = "d" * 40
+        result = self.package("\n".join([
+            f"{'a' * 40}\trefs/tags/n9.9.12",
+            f"{'b' * 40}\trefs/tags/n9.10",
+            f"{'c' * 40}\trefs/tags/n9.10.2",
+            f"{commit}\trefs/tags/n9.10.2^{{}}",
+            f"{'e' * 40}\trefs/tags/n9.11-dev",
+        ]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"FFmpeg release n9.10.2 ({commit})", result.stdout)
+        build_args = self.build.read_text().splitlines()
+        self.assertEqual(build_args[build_args.index("--build-arg") + 1], f"FFMPEG_REF={commit}")
+
+    def test_build_uses_the_commit_of_a_lightweight_tag(self):
+        commit = "b" * 40
+        result = self.package(f"{commit}\trefs/tags/n9.1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"FFMPEG_REF={commit}", self.build.read_text().splitlines())
+
+    def test_build_stops_if_no_stable_tag_exists(self):
+        result = self.package(f"{'a' * 40}\trefs/tags/n9.2-dev")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No stable FFmpeg n9 release tag found", result.stderr)
+        self.assertFalse(self.build.exists())
+
+
+@unittest.skipUnless(
     sys.platform.startswith("linux") and platform.machine() == "x86_64" and shutil.which("cargo"),
     "requires Linux x86_64 and Cargo",
 )

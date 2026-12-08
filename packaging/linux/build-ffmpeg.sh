@@ -2,6 +2,7 @@
 set -euo pipefail
 
 [[ $(uname -m) == x86_64 && $(getconf GNU_LIBC_VERSION) == 'glibc 2.39' ]]
+ref=${FFMPEG_REF:?Set FFMPEG_REF to the selected FFmpeg release commit}
 prefix=/opt/tiny-player
 jobs=${BUILD_JOBS:-4}
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:$prefix/share/pkgconfig"
@@ -12,7 +13,7 @@ mkdir -p /tmp/ffmpeg
 cd /tmp/ffmpeg
 git init
 git remote add origin https://github.com/FFmpeg/FFmpeg.git
-git fetch --depth 1 origin "${FFMPEG_REF:-n9.0.2}"
+git fetch --depth 1 origin "$ref"
 git checkout --detach FETCH_HEAD
 ./configure --prefix="$prefix" --libdir="$prefix/lib" \
     --arch=x86_64 --cpu=x86-64 --enable-shared --disable-static \
