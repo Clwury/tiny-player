@@ -172,6 +172,9 @@ struct DemuxPacketCacheState {
     exact_seek_target_nsecs: u64,
     session_id: PlaybackSessionId,
     seek_request: Option<DemuxSeekRequest>,
+    // Survives the worker taking seek_request and reading through overlap.
+    // The target is the end of the contiguous cached interval, not the playhead.
+    resume_target: Option<(RangeId, u64)>,
     demux_position_detached: bool,
     refreshing_streams: BTreeMap<c_int, StreamResumePosition>,
     low_level_append_guard_target_nsecs: Option<u64>,
@@ -190,10 +193,11 @@ struct DemuxPacketCacheState {
     seekability_revision: u64,
     last_emitted_seekability_revision: Option<u64>,
     cache_state_emit_dirty: bool,
-    // Advances only when AVFormatContext is scheduled to move. Cached seeks
+    // Advances only when AVFormatContext must move or stop reading. Cached seeks
     // advance `generation` to fence reader heads, but must not invalidate an
     // in-flight av_read_frame result from the still-linear demux input.
-    demux_input_generation: u64,
+    // The AVIO reader checks this without taking the packet-cache lock.
+    demux_input_generation: Arc<AtomicU64>,
     generation: u64,
     producer_recovery_error: Option<String>,
     producer_recovery_consecutive_errors: u32,

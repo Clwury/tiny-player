@@ -300,11 +300,13 @@ fn demux_packet_cache_state_preserves_eof_flag_on_archived_range() {
     state.append_packet(cached_anchor(10_000_000_000, 11_000_000_000));
 
     assert!(state.playback_cache_state(false).demux.eof_cached);
+    let old_input = state.demux_input_generation();
     assert_eq!(
         state.seek_cached(2_000_000_000, PlaybackSessionId(3)),
         Some(1.0)
     );
     assert!(state.read_range_eof());
+    assert_ne!(state.demux_input_generation(), old_input);
     assert!(state.seek_request.is_none());
     assert!(state.refreshing_streams.is_empty());
     assert_eq!(state.low_level_seeks, 1);
@@ -368,14 +370,14 @@ fn cached_seek_advances_reader_generation_without_moving_demux_input() {
     state.append_packet(cached_anchor(0, 1_000_000_000));
     close_seek_range(&mut state, 1_000_000_000);
     let generation = state.generation;
-    let demux_input_generation = state.demux_input_generation;
+    let demux_input_generation = state.demux_input_generation();
 
     assert_eq!(
         state.seek_cached(500_000_000, PlaybackSessionId(2)),
         Some(1.0)
     );
     assert!(state.generation > generation);
-    assert_eq!(state.demux_input_generation, demux_input_generation);
+    assert_eq!(state.demux_input_generation(), demux_input_generation);
 }
 
 #[test]
@@ -388,7 +390,7 @@ fn control_seek_request_alone_does_not_discard_linear_demux_read() {
     control.request_seek();
 
     assert!(!shared.should_discard_demux_read_result(demux_input_generation));
-    assert!(shared.should_discard_demux_seek_result(demux_input_generation, seek_generation));
+    assert!(shared.seek_superseded(demux_input_generation, seek_generation));
 }
 
 #[test]
@@ -549,9 +551,10 @@ fn demux_packet_cache_skips_stale_low_level_seek_request() {
         seek_generation: first_generation,
     };
 
-    assert!(!shared.should_skip_seek_request(&request));
+    let input = shared.demux_input_generation();
+    assert!(!shared.seek_superseded(input, request.seek_generation));
     control.request_seek();
-    assert!(shared.should_skip_seek_request(&request));
+    assert!(shared.seek_superseded(input, request.seek_generation));
 }
 
 #[test]

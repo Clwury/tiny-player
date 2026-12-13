@@ -416,6 +416,28 @@ fn timestamp_mapper_uses_stream_start_when_available() {
 }
 
 #[test]
+fn backend_seek_command_passes_the_requested_mode_to_the_worker() {
+    use crate::backend::{BackendCommand, BackendControl};
+    let mut backend = FfmpegBackend::new().unwrap();
+    let control = Arc::new(FfmpegControl::new(backend.current_session_id));
+    let (worker, commands) = super::super::FfmpegWorker::command_queue_for_test(control.clone());
+    backend.worker = Some(worker);
+    for mode in [PlaybackSeekMode::Fast, PlaybackSeekMode::Precise] {
+        backend
+            .command(BackendCommand::Seek {
+                position_seconds: 15.5,
+                mode,
+            })
+            .unwrap();
+        let seek = drain_playback_commands(&commands, &control)
+            .pending_seek
+            .unwrap();
+        assert_eq!(seek.mode, mode);
+        assert_eq!(seek.position_seconds, 15.5);
+    }
+}
+
+#[test]
 fn ffmpeg_control_tracks_seek_generations() {
     let control = FfmpegControl::new(PlaybackSessionId::default());
 

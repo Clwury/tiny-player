@@ -33,11 +33,7 @@ pub(super) struct PlaybackBackendAdapter {
 impl PlaybackBackendAdapter {
     pub(super) fn start(request: BackendLoadRequest, volume: f32) -> (Self, Option<String>) {
         Self::start_with(
-            || {
-                Ok(Box::new(native::PlaybackBackend::Ffmpeg(
-                    tiny_playback::FfmpegBackend::new()?,
-                )))
-            },
+            || Ok(Box::new(tiny_playback::FfmpegBackend::new()?)),
             request,
             volume,
         )

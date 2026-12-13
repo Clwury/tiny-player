@@ -472,7 +472,10 @@ impl DemuxPacketCache {
             .state
             .lock()
             .expect("FFmpeg demux packet cache poisoned");
-        guard.shutdown = true;
+        if !guard.shutdown {
+            guard.shutdown = true;
+            guard.invalidate_input();
+        }
         self.shared.notify_ready();
     }
 

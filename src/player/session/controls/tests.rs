@@ -200,20 +200,24 @@ fn relative_seek_prefers_preview_then_pending_then_position_and_clamps_to_durati
     let mut session = ready();
     session.timeline.progress_drag_position = Some(80.0);
     session.timeline.pending_seek_position = Some(40.0);
-    for (delta, expected) in [(20.0, 90.0), (-10.0, 80.0)] {
-        session.dispatch_control(PlaybackIntent::SeekRelative(delta), |effect| {
-            assert_eq!(
-                effect.command,
-                BackendCommand::Seek {
-                    position_seconds: expected,
-                    mode: PlaybackSeekMode::Fast
-                }
-            );
-            Some(Ok(()))
-        });
-    }
+    let first = session.dispatch_control(PlaybackIntent::SeekRelative(20.0), |effect| {
+        assert_eq!(
+            effect.command,
+            BackendCommand::Seek {
+                position_seconds: 90.0,
+                mode: PlaybackSeekMode::Fast,
+            }
+        );
+        Some(Ok(()))
+    });
+    assert!(first.report_progress);
+    session.dispatch_control(PlaybackIntent::SeekRelative(-10.0), |_| {
+        panic!("early seek")
+    });
+    assert_eq!(session.timeline.queued_seek_position, Some(80.0));
     session.timeline.pending_seek_position = None;
-    session.dispatch_control(PlaybackIntent::SeekRelative(-200.0), |effect| {
+    session.video_frame_presented();
+    let update = session.dispatch_control(PlaybackIntent::SeekRelative(-200.0), |effect| {
         assert_eq!(
             effect.command,
             BackendCommand::Seek {
@@ -223,6 +227,107 @@ fn relative_seek_prefers_preview_then_pending_then_position_and_clamps_to_durati
         );
         Some(Ok(()))
     });
+    assert!(update.report_progress);
+    assert!(session.timeline.queued_seek_position.is_none());
+}
+
+#[test]
+fn shortcut_repeats_accumulate_until_the_target_frame_is_displayed_or_the_deadline_expires() {
+    for display in [true, false] {
+        let mut session = ready();
+        session.timeline.position = Some(45.0);
+        session.dispatch_control(PlaybackIntent::SeekRelative(-5.0), |_| Some(Ok(())));
+        let started = session.controls.fast_seek.as_ref().unwrap().started_at;
+        for delta in [-5.0, -5.0, 5.0, -5.0] {
+            let update = session.dispatch_control(PlaybackIntent::SeekRelative(delta), |_| {
+                panic!("repeat reset the decoder")
+            });
+            assert!(!update.report_progress);
+        }
+        assert_eq!(session.timeline.position, Some(40.0));
+        assert_eq!(session.timeline.queued_seek_position, Some(30.0));
+        assert_eq!(
+            session.controls_view().progress().unwrap().played_fraction,
+            30.0 / 90.0
+        );
+        let early = started + Duration::from_millis(100);
+        session.video_frame_presented();
+        assert!(session.take_due_relative_seek(early).is_none());
+        let due = if display {
+            apply_playback_restart_to_timeline(&mut session.timeline);
+            assert!(session.take_due_relative_seek(early).is_none());
+            session.video_frame_presented();
+            early
+        } else {
+            assert!(
+                session
+                    .take_due_relative_seek(started + Duration::from_millis(299))
+                    .is_none()
+            );
+            started + Duration::from_millis(300)
+        };
+        let intent = session.take_due_relative_seek(due).unwrap();
+        let update = session.dispatch_control(intent, |effect| {
+            assert!(effect.discard_frames);
+            assert_eq!(
+                effect.command,
+                BackendCommand::Seek {
+                    position_seconds: 30.0,
+                    mode: PlaybackSeekMode::Fast,
+                }
+            );
+            Some(Ok(()))
+        });
+        assert!(update.report_progress);
+        assert!(session.take_due_relative_seek(due).is_none());
+        assert_eq!(session.timeline.pending_seek_position, Some(30.0));
+    }
+}
+
+#[test]
+fn shortcut_reversal_before_presentation_cancels_the_repeat_even_after_a_keyframe_update() {
+    let mut session = ready();
+    session.timeline.position = Some(45.0);
+    session.dispatch_control(PlaybackIntent::SeekRelative(-5.0), |_| Some(Ok(())));
+    apply_playback_restart_to_timeline(&mut session.timeline);
+    session.timeline.apply_position(38.5);
+    assert_eq!(session.timeline.position, Some(38.5));
+    for (delta, expected) in [(-5.0, Some(35.0)), (5.0, None)] {
+        session.dispatch_control(PlaybackIntent::SeekRelative(delta), |_| {
+            panic!("waiting for the first frame")
+        });
+        assert_eq!(session.timeline.queued_seek_position, expected);
+    }
+    session.video_frame_presented();
+    assert!(session.take_due_relative_seek(Instant::now()).is_none());
+}
+
+#[test]
+fn precise_seek_or_end_supersedes_queued_shortcut_target() {
+    for end in [true, false] {
+        let mut session = ready();
+        for _ in 0..2 {
+            session.dispatch_control(PlaybackIntent::SeekRelative(5.0), |_| Some(Ok(())));
+        }
+        assert!(session.timeline.queued_seek_position.is_some());
+        if end {
+            session.timeline.finish_playback();
+        } else {
+            let update = session.dispatch_control(
+                PlaybackIntent::Seek {
+                    position: 33.0,
+                    mode: PlaybackSeekMode::Precise,
+                },
+                |_| Some(Ok(())),
+            );
+            assert!(update.report_progress);
+        }
+        assert!(
+            session
+                .take_due_relative_seek(Instant::now() + Duration::from_secs(1))
+                .is_none()
+        );
+    }
 }
 
 #[test]

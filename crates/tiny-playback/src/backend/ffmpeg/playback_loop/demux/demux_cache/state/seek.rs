@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, os::raw::c_int};
+use std::{collections::BTreeMap, os::raw::c_int, sync::atomic::Ordering};
 
 use super::seek_algorithm::CachedSeekPacketRangeContext;
 use super::{
@@ -253,21 +253,32 @@ impl DemuxPacketCacheState {
         self.reader_nsecs = hit.anchor_nsecs;
         self.exact_seek_target_nsecs = hit.target_nsecs;
         self.session_id = session_id;
-        // A second cached seek must not cancel the producer's unfinished
-        // refresh. Reissue it with the current seek generation so an in-flight
-        // low-level seek cannot be discarded without resetting its timeline.
+        // Moving reader heads within the same contiguous interval leaves the
+        // producer's seek, AVIO read and per-stream overlap boundaries intact.
         let resume_pending =
             location == CachedSeekRangeLocation::Current && !self.refreshing_streams.is_empty();
+        let reuse_resume = resume_pending
+            && self.resume_target == Some((self.read_range_id, buffered_until_nsecs))
+            && self.append_range_id == self.read_range_id;
         if location != CachedSeekRangeLocation::Current {
             self.seek_request = None;
+            self.resume_target = None;
             self.seeking = false;
             self.refreshing_streams.clear();
             self.low_level_append_guard_target_nsecs = None;
         }
-        if (location == CachedSeekRangeLocation::Archived || resume_pending)
-            && !self.read_range_eof()
-        {
-            self.queue_resume_seek_after_cached_range(buffered_until_nsecs, seek_generation);
+        if reuse_resume {
+            if let Some(request) = &mut self.seek_request {
+                request.session_id = session_id;
+                request.seek_generation = seek_generation;
+            }
+        } else if location == CachedSeekRangeLocation::Archived || resume_pending {
+            if self.read_range_eof() {
+                // No new seek will be queued to fence packets from the old input.
+                self.invalidate_input();
+            } else {
+                self.queue_resume_seek_after_cached_range(buffered_until_nsecs, seek_generation);
+            }
         }
         // A seek commit is latency-sensitive. Do at most one bounded trim
         // step here; normal read/append maintenance finishes any remaining
@@ -521,17 +532,33 @@ impl DemuxPacketCacheState {
         self.enforce_cached_range_limit();
     }
 
+    pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn demux_input_generation(
+        &self,
+    ) -> u64 {
+        self.demux_input_generation.load(Ordering::Acquire)
+    }
+
+    pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn invalidate_input(&mut self) {
+        self.resume_target = None;
+        self.demux_input_generation.fetch_add(1, Ordering::Release);
+    }
+
+    fn queue_input_seek(&mut self, request: DemuxSeekRequest) {
+        self.seek_request = Some(request);
+        self.invalidate_input();
+    }
+
     fn queue_resume_seek_after_cached_range(
         &mut self,
         buffered_until_nsecs: u64,
         seek_generation: u64,
     ) {
-        self.demux_input_generation = self.demux_input_generation.saturating_add(1);
-        self.seek_request = Some(DemuxSeekRequest {
+        self.queue_input_seek(DemuxSeekRequest {
             position_seconds: nsecs_to_seconds(buffered_until_nsecs),
             session_id: self.session_id,
             seek_generation,
         });
+        self.resume_target = Some((self.read_range_id, buffered_until_nsecs));
         self.demux_position_detached = false;
         self.low_level_append_guard_target_nsecs = None;
         // Like mpv, extend the range being read. Each stream refreshes past
@@ -577,7 +604,7 @@ impl DemuxPacketCacheState {
         self.reader_nsecs = target_nsecs;
         self.exact_seek_target_nsecs = target_nsecs;
         self.session_id = session_id;
-        self.seek_request = Some(DemuxSeekRequest {
+        self.queue_input_seek(DemuxSeekRequest {
             position_seconds,
             session_id,
             seek_generation,
@@ -585,7 +612,6 @@ impl DemuxPacketCacheState {
         self.demux_position_detached = false;
         self.refreshing_streams.clear();
         self.low_level_append_guard_target_nsecs = Some(target_nsecs);
-        self.demux_input_generation = self.demux_input_generation.saturating_add(1);
         self.generation = self.generation.saturating_add(1);
         self.bump_seekability_revision();
         self.start_new_current_range(target_nsecs == 0);
@@ -607,7 +633,7 @@ impl DemuxPacketCacheState {
         self.clear_reader_tracking();
         self.cache_buffering_percent = None;
         self.exact_seek_target_nsecs = self.reader_nsecs;
-        self.seek_request = Some(DemuxSeekRequest {
+        self.queue_input_seek(DemuxSeekRequest {
             position_seconds,
             session_id,
             seek_generation,
@@ -615,7 +641,6 @@ impl DemuxPacketCacheState {
         self.demux_position_detached = false;
         self.refreshing_streams.clear();
         self.low_level_append_guard_target_nsecs = Some(self.reader_nsecs);
-        self.demux_input_generation = self.demux_input_generation.saturating_add(1);
         self.generation = self.generation.saturating_add(1);
         self.bump_seekability_revision();
         self.start_new_current_range(false);

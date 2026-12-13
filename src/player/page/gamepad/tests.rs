@@ -38,6 +38,60 @@ fn keyboard_and_gamepad_share_backend_commands_and_presentation(cx: &mut gpui::T
         Some(50.0)
     );
     cx.simulate_keystrokes("left");
+    // The progress control previews the accumulated target immediately,
+    // while the first command can still produce its frame.
+    page.read_with(cx, |page, _| {
+        assert_eq!(page.session.timeline().queued_seek_position, Some(45.0));
+        assert_eq!(
+            page.session
+                .controls_view()
+                .progress()
+                .unwrap()
+                .played_fraction,
+            45.0 / 1800.0
+        );
+    });
+    assert_eq!(backend.borrow().commands.len(), 3);
+    cx.update(|window, cx| {
+        page.update(cx, |page, cx| {
+            page.video = adapter(backend.clone(), true);
+            page.presentation.frame.source_size = Some(RenderSize {
+                width: 2,
+                height: 1,
+            });
+            page.presentation.frame.viewport_bounds = Some(Bounds::new(
+                gpui::point(px(0.0), px(0.0)),
+                gpui::size(px(640.0), px(360.0)),
+            ));
+            backend
+                .borrow_mut()
+                .events
+                .push(tiny_playback::BackendEvent::new(
+                    Default::default(),
+                    tiny_playback::BackendEventKind::PlaybackRestart,
+                ));
+            page.poll_backend(window, cx);
+            assert_eq!(backend.borrow().commands.len(), 3);
+            backend
+                .borrow_mut()
+                .frames
+                .push_back(BgraImage::new(vec![0; 8], 2, 1).unwrap());
+            page.poll_backend(window, cx);
+        });
+    });
+    assert_eq!(
+        &backend.borrow().commands[2..],
+        &[
+            BackendCommand::Seek {
+                position_seconds: 50.0,
+                mode: PlaybackSeekMode::Fast
+            },
+            BackendCommand::Seek {
+                position_seconds: 45.0,
+                mode: PlaybackSeekMode::Fast
+            },
+        ]
+    );
     assert_eq!(
         page.read_with(cx, |page, _| page.session.timeline().position),
         Some(45.0)

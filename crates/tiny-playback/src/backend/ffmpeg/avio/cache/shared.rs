@@ -14,6 +14,7 @@ use crate::backend::{BackendEvent, BackendEventKind, ByteCacheState, PlaybackCac
 #[cfg(test)]
 use crate::render_host::PlaybackSessionId;
 
+use super::super::DemuxInput;
 use super::{
     CacheAppendPermit, CacheAppendResult, CacheReadResult, CacheRetryPermit, FfmpegControl,
     HTTP_CACHE_CONTENT_LEN_WAIT, HTTP_CACHE_PARTIAL_READ_MIN_BYTES,
@@ -256,6 +257,8 @@ impl HttpRingCache {
         &self,
         offset: u64,
         output: &mut [u8],
+        demux_input: Option<&DemuxInput>,
+        mut renew_missing_byte: bool,
     ) -> CacheReadResult {
         if output.is_empty() {
             return CacheReadResult::Data(0);
@@ -273,6 +276,16 @@ impl HttpRingCache {
         let mut total = 0usize;
         loop {
             let current_offset = offset.saturating_add(total as u64);
+            if let Some(input) = demux_input
+                && input.superseded()
+            {
+                tracing::debug!(
+                    current_offset,
+                    demux_input_generation = input.generation,
+                    "interrupting cached AVIO read for newer demux seek"
+                );
+                return CacheReadResult::Interrupted;
+            }
             guard.side_read_demand = Some(current_offset);
             guard.expire_short_seek();
             guard.maintain_side_downloads(Instant::now());
@@ -365,6 +378,17 @@ impl HttpRingCache {
             }
             if let Some(error) = guard.side_download_error_at(current_offset) {
                 return CacheReadResult::Error(error.to_string());
+            }
+            // Only replace an unfulfilled demand from an older input. Check
+            // under the same lock as copy_available so arriving bytes win.
+            if std::mem::take(&mut renew_missing_byte)
+                && current_offset == guard.next_offset
+                && !guard.eof
+                && guard.restart_request.is_none()
+                && !guard.side_download_may_produce(current_offset)
+            {
+                guard.request_active_playback_restart_at(current_offset);
+                self.shared.notify_ready();
             }
             if (current_offset < guard.base_offset || current_offset > guard.next_offset)
                 && !guard.short_seek_may_produce(current_offset)
@@ -474,7 +498,7 @@ impl HttpRingCache {
             }
             guard = self
                 .shared
-                .wait_for_ready_change(guard, HTTP_CACHE_WAIT_INTERVAL);
+                .wait_for_input_change(guard, HTTP_CACHE_WAIT_INTERVAL, demux_input);
         }
     }
 
@@ -484,7 +508,7 @@ impl HttpRingCache {
         offset: u64,
         output: &mut [u8],
     ) -> CacheReadResult {
-        self.read_at(offset, output)
+        self.read_at(offset, output, None, false)
     }
 
     #[cfg(test)]
@@ -598,7 +622,10 @@ impl HttpRingCache {
         self.shared.notify_ready();
     }
 
-    pub(in crate::backend::ffmpeg::avio) fn content_len(&self) -> Option<u64> {
+    pub(in crate::backend::ffmpeg::avio) fn content_len(
+        &self,
+        demux_input: Option<&DemuxInput>,
+    ) -> Option<u64> {
         let deadline = Instant::now().checked_add(HTTP_CACHE_CONTENT_LEN_WAIT)?;
         let mut guard = self
             .shared
@@ -610,6 +637,7 @@ impl HttpRingCache {
                 || guard.shutdown
                 || guard.error.is_some()
                 || self.shared.control.should_stop()
+                || demux_input.is_some_and(DemuxInput::superseded)
             {
                 return guard.content_len;
             }
@@ -618,7 +646,9 @@ impl HttpRingCache {
                 return None;
             }
             let wait_for = (deadline - now).min(HTTP_CACHE_WAIT_INTERVAL);
-            guard = self.shared.wait_for_ready_change(guard, wait_for);
+            guard = self
+                .shared
+                .wait_for_input_change(guard, wait_for, demux_input);
         }
     }
 
@@ -844,7 +874,21 @@ impl HttpRingCacheShared {
         guard: MutexGuard<'a, HttpRingCacheState>,
         timeout: Duration,
     ) -> MutexGuard<'a, HttpRingCacheState> {
+        self.wait_for_input_change(guard, timeout, None)
+    }
+
+    fn wait_for_input_change<'a>(
+        &'a self,
+        guard: MutexGuard<'a, HttpRingCacheState>,
+        timeout: Duration,
+        demux_input: Option<&DemuxInput>,
+    ) -> MutexGuard<'a, HttpRingCacheState> {
         let observed_generation = self.control.wake_generation();
+        // Demux seeks publish without this mutex. Check after observing the
+        // wake counter so cancellation cannot be lost just before sleeping.
+        if demux_input.is_some_and(DemuxInput::superseded) {
+            return guard;
+        }
         drop(guard);
         self.control
             .wait_for_wake_change(observed_generation, timeout);

@@ -21,6 +21,9 @@ pub(crate) struct PlaybackTimelineState {
     pub(crate) paused_for_cache: bool,
     pub(crate) cache_buffering_percent: Option<u8>,
     pub(crate) pending_seek_position: Option<f64>,
+    // Latest shortcut target awaiting dispatch. Keep the submitted position
+    // separate so reporting and failed commands never commit a preview.
+    pub(crate) queued_seek_position: Option<f64>,
     pub(crate) pending_seek_keeps_frame: bool,
     pub(crate) progress_drag_position: Option<f64>,
 }
@@ -41,6 +44,7 @@ impl Default for PlaybackTimelineState {
             paused_for_cache: false,
             cache_buffering_percent: None,
             pending_seek_position: None,
+            queued_seek_position: None,
             pending_seek_keeps_frame: false,
             progress_drag_position: None,
         }
@@ -52,6 +56,7 @@ impl PlaybackTimelineState {
     /// prevents a pending preview from replacing the terminal position.
     pub(crate) fn prepare_end_report(&mut self, fallback_duration: Option<f64>) {
         self.progress_drag_position = None;
+        self.queued_seek_position = None;
         self.pending_seek_position = None;
         self.pending_seek_keeps_frame = false;
         if let Some(position) = self.duration.or(fallback_duration) {
@@ -85,6 +90,7 @@ impl PlaybackTimelineState {
         self.cache_state = None;
         self.paused_for_cache = false;
         self.cache_buffering_percent = None;
+        self.queued_seek_position = None;
         self.pending_seek_position = None;
         self.pending_seek_keeps_frame = false;
         self.progress_drag_position = None;
@@ -109,6 +115,9 @@ impl PlaybackTimelineState {
 
     pub(crate) fn apply_duration(&mut self, duration: f64) {
         self.duration = valid_playback_duration(duration);
+        if let Some(position) = self.queued_seek_position {
+            self.queued_seek_position = self.duration.map(|d| clamp_playback_position(position, d));
+        }
         if let (Some(drag_position), Some(duration)) = (self.progress_drag_position, self.duration)
         {
             self.progress_drag_position = Some(clamp_playback_position(drag_position, duration));

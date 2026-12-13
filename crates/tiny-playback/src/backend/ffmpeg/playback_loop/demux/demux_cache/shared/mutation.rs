@@ -58,7 +58,7 @@ impl DemuxPacketCacheShared {
             .state
             .lock()
             .expect("FFmpeg demux packet cache poisoned");
-        if guard.demux_input_generation != demux_input_generation {
+        if guard.demux_input_generation() != demux_input_generation {
             return false;
         }
         // Stream selection can change while av_read_frame is in flight. Do
@@ -174,7 +174,7 @@ impl DemuxPacketCacheShared {
                 .state
                 .lock()
                 .expect("FFmpeg demux packet cache poisoned");
-            if guard.demux_input_generation != demux_input_generation {
+            if guard.demux_input_generation() != demux_input_generation {
                 return false;
             }
             guard.mark_eof();
@@ -187,12 +187,23 @@ impl DemuxPacketCacheShared {
         true
     }
 
-    pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn set_error(&self, error: String) {
+    pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn set_error(
+        &self,
+        error: String,
+        demux_input_generation: Option<u64>,
+    ) {
         let emit = {
             let mut guard = self
                 .state
                 .lock()
                 .expect("FFmpeg demux packet cache poisoned");
+            // Worker startup errors precede the first input permit.
+            if demux_input_generation
+                .is_some_and(|generation| guard.demux_input_generation() != generation)
+            {
+                return;
+            }
+            guard.resume_target = None;
             guard.producer_recovery_error = None;
             guard.producer_recovery_consecutive_errors = 0;
             guard.error = Some(error);

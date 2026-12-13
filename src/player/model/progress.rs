@@ -20,6 +20,7 @@ pub(in crate::player) fn view_model(
     let duration = timeline.duration?;
     let position = timeline
         .progress_drag_position
+        .or(timeline.queued_seek_position)
         .or(timeline.position)
         .unwrap_or(0.0);
     Some(ProgressTimelineViewModel {
@@ -50,6 +51,7 @@ pub(in crate::player) fn forward_cache_fraction(timeline: &PlaybackTimelineState
     let duration = timeline.duration.and_then(valid_playback_duration)?;
     let seek_position = timeline
         .progress_drag_position
+        .or(timeline.queued_seek_position)
         .or(timeline.pending_seek_position);
     let position = valid_playback_time(seek_position.or(timeline.position).unwrap_or(0.0))?;
     let buffered_until = if seek_position.is_some() {

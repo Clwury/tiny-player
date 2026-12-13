@@ -771,10 +771,10 @@ mod tests {
             );
             if valid {
                 assert!(matches!(result, Ok(HttpDownloadOutcome::Eof)));
-                assert_eq!(cache.content_len(), Some(100));
+                assert_eq!(cache.content_len(None), Some(100));
             } else {
                 assert!(result.is_err());
-                assert_eq!(cache.content_len(), Some(1000));
+                assert_eq!(cache.content_len(None), Some(1000));
             }
             server.join().unwrap();
         }
@@ -1121,7 +1121,7 @@ mod tests {
                 .expect("the bounded bootstrap discovers the content length");
 
         assert!(matches!(outcome, HttpDownloadOutcome::Restart(offset) if offset == range_len));
-        assert_eq!(cache.content_len(), Some(total_len));
+        assert_eq!(cache.content_len(None), Some(total_len));
         let request = server.join().expect("test HTTP server joins");
         assert!(
             request
@@ -1235,7 +1235,7 @@ mod tests {
         // 114,688 bytes ahead of the main cursor without an explicit seek.
         let mut cached = vec![0; 114_688];
         assert!(matches!(
-            cache.read_at(range_start, &mut cached),
+            cache.read_at_for_test(range_start, &mut cached),
             super::super::cache::CacheReadResult::Data(114_688)
         ));
         assert!(cached.iter().all(|byte| *byte == 0x5a));

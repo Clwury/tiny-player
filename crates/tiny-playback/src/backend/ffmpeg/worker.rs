@@ -1,6 +1,5 @@
 use std::{
     any::Any,
-    os::raw::{c_int, c_void},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Condvar, Mutex,
@@ -992,17 +991,6 @@ fn apply_playback_command(
             drained.playback_rate = Some(crate::rate::clamp_playback_rate(rate));
         }
     }
-}
-
-pub(super) unsafe extern "C" fn ffmpeg_interrupt_callback(opaque: *mut c_void) -> c_int {
-    if opaque.is_null() {
-        return 0;
-    }
-    let control = unsafe { &*(opaque as *const FfmpegControl) };
-    // A pending seek is handled by the coordinator and demux generations. Do
-    // not abort format opening or a low-level FFmpeg call here: any slow read
-    // result is fenced and discarded by its captured generation.
-    control.should_stop() as c_int
 }
 
 #[cfg(test)]

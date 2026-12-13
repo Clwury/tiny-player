@@ -54,7 +54,7 @@ fn an_avio_read_unblocks_http_despite_a_stale_demux_pause() {
     let worker = thread::spawn(move || {
         let mut bytes = [0; 1];
         assert!(matches!(
-            reader.read_at(0, &mut bytes),
+            reader.read_at_for_test(0, &mut bytes),
             CacheReadResult::Data(1)
         ));
         assert_eq!(bytes, [7]);
@@ -87,7 +87,7 @@ fn reading_a_retained_forward_prefix_keeps_main_download_catching_up() {
     let mut bytes = [0; 4096];
 
     assert!(matches!(
-        cache.read_at(4096, &mut bytes),
+        cache.read_at_for_test(4096, &mut bytes),
         CacheReadResult::Data(4096)
     ));
     assert_eq!(bytes, [2; 4096]);
@@ -200,7 +200,7 @@ fn late_bytes_headers_and_eof_from_an_old_request_do_not_change_the_new_range() 
     ));
     cache.shared.set_content_len(generation, Some(12));
     assert!(!cache.shared.mark_eof(generation));
-    assert_eq!(cache.content_len(), Some(1_000_000));
+    assert_eq!(cache.content_len(None), Some(1_000_000));
     assert!(!cache.has_cached_byte_at(500_000));
     assert!(!cache.shared.state.lock().unwrap().eof);
 }
@@ -696,7 +696,7 @@ fn http_cache_refills_as_soon_as_demux_has_room_after_a_forward_seek() {
 
     let mut output = [0; 16];
     assert!(matches!(
-        cache.read_at(0, &mut output),
+        cache.read_at_for_test(0, &mut output),
         CacheReadResult::Data(16)
     ));
     assert_eq!(output, [7; 16]);

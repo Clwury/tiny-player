@@ -187,7 +187,7 @@ impl DemuxPacketCacheShared {
         let cache_paused = self.control.is_cache_paused();
         let context = SlowDemuxReadContext {
             stopping: guard.shutdown || self.control.should_stop(),
-            superseded: guard.demux_input_generation != input_generation,
+            superseded: guard.demux_input_generation() != input_generation,
             cache_paused,
             forward_duration_nsecs,
             input_generation,
@@ -204,7 +204,7 @@ impl DemuxPacketCacheShared {
                 read_phase = phase.as_str(),
                 first_packet_wait_ms = ?first_packet_wait.map(|wait| wait.as_secs_f64() * 1000.0),
                 demux_input_generation = input_generation,
-                current_demux_input_generation = guard.demux_input_generation,
+                current_demux_input_generation = guard.demux_input_generation(),
                 read_index = guard.read_index,
                 reader_pts_seconds = nsecs_to_seconds(guard.reader_nsecs),
                 forward_bytes = guard.forward_bytes(),
@@ -224,7 +224,7 @@ impl DemuxPacketCacheShared {
                 read_phase = phase.as_str(),
                 first_packet_wait_ms = ?first_packet_wait.map(|wait| wait.as_secs_f64() * 1000.0),
                 demux_input_generation = input_generation,
-                current_demux_input_generation = guard.demux_input_generation,
+                current_demux_input_generation = guard.demux_input_generation(),
                 read_index = guard.read_index,
                 reader_pts_seconds = nsecs_to_seconds(guard.reader_nsecs),
                 forward_bytes = guard.forward_bytes(),

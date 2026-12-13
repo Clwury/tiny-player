@@ -3,7 +3,10 @@ use std::{
     ffi::{CStr, CString},
     os::raw::{c_int, c_void},
     ptr,
-    sync::Arc,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use ffmpeg_sys_next as ffi;
@@ -11,17 +14,41 @@ use ffmpeg_sys_next as ffi;
 use crate::backend::PlaybackFileInfo;
 
 use super::{
-    FfmpegControl, HttpRingCache, InputProbeProfile, ffmpeg_error, ffmpeg_interrupt_callback,
-    nsecs_to_timestamp, seconds_to_nsecs, stream_frame_duration_nsecs, timestamp_to_nsecs,
+    FfmpegControl, HttpRingCache, InputProbeProfile, ffmpeg_error, nsecs_to_timestamp,
+    seconds_to_nsecs, stream_frame_duration_nsecs, timestamp_to_nsecs,
 };
+
+// FFmpeg copies this callback into the protocol during open. Bind the
+// demux owner's generation only after probing, when the first permit arrives.
+struct FormatInterrupt {
+    control: Arc<FfmpegControl>,
+    current: OnceLock<Arc<AtomicU64>>,
+    active: AtomicU64,
+}
+
+unsafe extern "C" fn ffmpeg_interrupt_callback(opaque: *mut c_void) -> c_int {
+    // SAFETY: the allocation is kept alive through avformat_close_input.
+    let Some(interrupt) = (unsafe { opaque.cast::<FormatInterrupt>().as_ref() }) else {
+        return 0;
+    };
+    (interrupt.control.should_stop()
+        || interrupt.current.get().is_some_and(|current| {
+            current.load(Ordering::Acquire) != interrupt.active.load(Ordering::Acquire)
+        })) as c_int
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct NativeReadPosition {
+    offset: i64,
+    bytes_read: i64,
+}
 
 pub(super) struct FormatContext {
     ptr: *mut ffi::AVFormatContext,
     _cached_io: Option<CachedAvio>,
     native_http: bool,
-    // FFmpeg borrows this allocation through interrupt_callback.opaque until
-    // avformat_close_input completes, including after the opening call returns.
-    _control: Option<Arc<FfmpegControl>>,
+    pending_native_read: Option<NativeReadPosition>,
+    interrupt: Option<Box<FormatInterrupt>>,
 }
 
 impl FormatContext {
@@ -31,7 +58,8 @@ impl FormatContext {
             ptr: unsafe { ffi::avformat_alloc_context() },
             _cached_io: None,
             native_http: false,
-            _control: None,
+            pending_native_read: None,
+            interrupt: None,
         };
         assert!(!input.ptr.is_null(), "test format context allocates");
         for &(kind, codec_id) in streams {
@@ -75,9 +103,14 @@ impl FormatContext {
             return Err("FFmpeg 分配输入上下文失败".to_string());
         }
 
+        let interrupt = Box::new(FormatInterrupt {
+            control,
+            current: OnceLock::new(),
+            active: AtomicU64::new(0),
+        });
         unsafe {
             (*context).interrupt_callback.callback = Some(ffmpeg_interrupt_callback);
-            (*context).interrupt_callback.opaque = Arc::as_ptr(&control) as *mut c_void;
+            (*context).interrupt_callback.opaque = ptr::from_ref(&*interrupt).cast_mut().cast();
             if let Some(cached_io) = cached_io.as_mut() {
                 (*context).pb = cached_io.as_mut_ptr();
                 (*context).flags |= ffi::AVFMT_FLAG_CUSTOM_IO;
@@ -104,7 +137,8 @@ impl FormatContext {
             ptr: context,
             native_http: cached_io.is_none() && should_cache_http_url(url),
             _cached_io: cached_io,
-            _control: Some(control),
+            pending_native_read: None,
+            interrupt: Some(interrupt),
         })
     }
 
@@ -254,6 +288,25 @@ impl FormatContext {
         self._cached_io.as_ref().map(CachedAvio::cache)
     }
 
+    pub(super) fn begin_demux_input(&mut self, generation: u64, current: &Arc<AtomicU64>) {
+        if let Some(io) = self._cached_io.as_mut() {
+            io.begin_demux_input(generation, current);
+        } else if self.native_http
+            && let Some(interrupt) = &self.interrupt
+        {
+            interrupt.active.store(generation, Ordering::Release);
+            interrupt.current.get_or_init(|| Arc::clone(current));
+            // Only the demux owner touches the AVIO context between calls.
+            if let Some(io) = unsafe { (*self.ptr).pb.as_mut() }
+                && io.error == ffi::AVERROR_EXIT
+            {
+                io.error = 0;
+                io.eof_reached = 0;
+                self.pending_native_read = NativeReadPosition::unbuffered(io);
+            }
+        }
+    }
+
     pub(super) fn native_http_bytes_read(&self) -> Option<u64> {
         if !self.native_http {
             return None;
@@ -293,17 +346,83 @@ impl FormatContext {
             timestamp,
             "seeking FFmpeg input stream"
         );
+        // For a short forward move AVIO can read through the gap during
+        // av_seek_frame itself. Bypass that path only if the previous native
+        // seek (or interrupted read) has not delivered any bytes.
+        let io = unsafe { (*self.ptr).pb };
+        let restore_direct = if let Some(pending) = self.pending_native_read
+            && let Some(io) = unsafe { io.as_mut() }
+            && NativeReadPosition::unbuffered(io) == Some(pending)
+        {
+            Some(std::mem::replace(&mut io.direct, 1))
+        } else {
+            None
+        };
         let result = unsafe {
             ffi::av_seek_frame(self.ptr, stream.index, timestamp, ffi::AVSEEK_FLAG_BACKWARD)
         };
+        if let Some(direct) = restore_direct
+            && unsafe { (*self.ptr).pb } == io
+        {
+            unsafe { (*io).direct = direct };
+        }
         if result < 0 {
             return Err(format!("FFmpeg 跳转媒体位置失败：{}", ffmpeg_error(result)));
+        }
+        if self.native_http {
+            self.refresh_stalled_native_seek()?;
+        }
+        Ok(())
+    }
+
+    fn refresh_stalled_native_seek(&mut self) -> std::result::Result<(), String> {
+        // SAFETY: the demux owner exclusively owns this live input.
+        let io = unsafe { (*self.ptr).pb };
+        let pending = unsafe { io.as_ref() }.and_then(NativeReadPosition::unbuffered);
+        let previous = std::mem::replace(&mut self.pending_native_read, pending);
+        let Some(position) = pending.filter(|pos| Some(*pos) == previous) else {
+            return Ok(());
+        };
+        // FFmpeg can optimize a same-offset seek away, retaining the stalled
+        // HTTP response even after AVERROR_EXIT. Seek one byte back and then
+        // forward through AVIO so the protocol reopens with its own headers,
+        // interrupt callback and accounting intact.
+        let target = position.offset;
+        tracing::debug!(target, "renewing stalled native HTTP seek");
+        // With no unread data this just drops rewind history. Otherwise
+        // even target - 1 may be served from the previous AVIO buffer.
+        unsafe { ffi::avio_flush(io) };
+        let adjacent = if target > 0 { target - 1 } else { 1 };
+        for offset in [adjacent, target] {
+            // At the start of the file bypass AVIO's short forward read,
+            // which would wait for the original blocked response.
+            let direct = unsafe { (*io).direct };
+            if target == 0 {
+                unsafe { (*io).direct = 1 };
+            }
+            let result = unsafe { ffi::avio_seek(io, offset, ffi::SEEK_SET) };
+            unsafe { (*io).direct = direct };
+            if result != offset {
+                return Err(format!(
+                    "FFmpeg 恢复 HTTP 读取失败，目标偏移 {offset}，返回值 {result}"
+                ));
+            }
         }
         Ok(())
     }
 
     pub(super) fn as_mut_ptr(&mut self) -> *mut ffi::AVFormatContext {
         self.ptr
+    }
+}
+
+impl NativeReadPosition {
+    fn unbuffered(io: &ffi::AVIOContext) -> Option<Self> {
+        (io.seekable & ffi::AVIO_SEEKABLE_NORMAL != 0 && io.pos >= 0 && io.buf_ptr == io.buf_end)
+            .then_some(Self {
+                offset: io.pos,
+                bytes_read: io.bytes_read,
+            })
     }
 }
 

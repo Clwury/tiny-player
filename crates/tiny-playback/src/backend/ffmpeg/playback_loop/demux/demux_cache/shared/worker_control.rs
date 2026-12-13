@@ -7,8 +7,8 @@ use super::{
     DEMUX_CACHE_CONSUMER_LOCK_PRESSURE_AFTER, DEMUX_CACHE_CONSUMER_PRIORITY_HOLD,
     DEMUX_PACKET_CACHE_PREFETCH_PAUSE_LOG_AFTER, DEMUX_PACKET_CACHE_PREFETCH_PAUSE_LOG_INTERVAL,
     DEMUX_PACKET_CACHE_WAIT_INTERVAL, DEMUX_PACKET_RECOVERY_DEMAND_DIAG_INTERVAL,
-    DemuxPacketCacheShared, DemuxReadPermit, DemuxSeekRequest, DemuxSelectedStreams,
-    PlaybackSessionId, duration_nsecs, nsecs_to_seconds,
+    DemuxPacketCacheShared, DemuxReadPermit, DemuxSelectedStreams, PlaybackSessionId,
+    duration_nsecs, nsecs_to_seconds,
 };
 
 const PLAYBACK_RECOVERY_DEMAND_VIDEO: u8 = 1 << 0;
@@ -39,20 +39,19 @@ impl PlaybackRecoveryDemand {
 }
 
 impl DemuxPacketCacheShared {
-    pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn should_skip_seek_request(
-        &self,
-        request: &DemuxSeekRequest,
-    ) -> bool {
-        request.seek_generation < self.control.seek_generation()
-    }
-
-    pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn should_discard_demux_seek_result(
+    pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn seek_superseded(
         &self,
         demux_input_generation: u64,
         seek_generation: u64,
     ) -> bool {
-        self.demux_input_generation() != demux_input_generation
-            || self.control.seek_generation() != seek_generation
+        let guard = self
+            .state
+            .lock()
+            .expect("FFmpeg demux packet cache poisoned");
+        // A resume belongs to the input until the coordinator changes range
+        // or resume target. A newer reader intent alone cannot retire it.
+        guard.demux_input_generation() != demux_input_generation
+            || (guard.resume_target.is_none() && self.control.seek_generation() != seek_generation)
     }
 
     pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn should_discard_demux_read_result(
@@ -88,7 +87,7 @@ impl DemuxPacketCacheShared {
             }
             if let Some(request) = guard.take_seek_request() {
                 return Some(DemuxReadPermit {
-                    input_generation: guard.demux_input_generation,
+                    input_generation: guard.demux_input_generation(),
                     seek_request: Some(request),
                 });
             }
@@ -200,7 +199,7 @@ impl DemuxPacketCacheShared {
             let should_pause_demux = guard.should_pause_demux();
             if !should_pause_demux {
                 return Some(DemuxReadPermit {
-                    input_generation: guard.demux_input_generation,
+                    input_generation: guard.demux_input_generation(),
                     seek_request: None,
                 });
             }
@@ -271,7 +270,7 @@ impl DemuxPacketCacheShared {
         self.state
             .lock()
             .expect("FFmpeg demux packet cache poisoned")
-            .demux_input_generation
+            .demux_input_generation()
     }
 
     pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn session_id(

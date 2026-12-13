@@ -1,7 +1,11 @@
 use std::{
     os::raw::c_void,
     ptr,
-    sync::{Arc, mpsc::Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc::Sender,
+    },
 };
 
 use ffmpeg_sys_next as ffi;
@@ -37,6 +41,17 @@ pub(super) struct CachedAvio {
     reader: *mut CachedAvioReader,
     cache: HttpRingCache,
     shutdown_cache_on_drop: bool,
+}
+
+struct DemuxInput {
+    generation: u64,
+    current: Arc<AtomicU64>,
+}
+
+impl DemuxInput {
+    fn superseded(&self) -> bool {
+        self.current.load(Ordering::Acquire) != self.generation
+    }
 }
 
 pub(super) struct CachedInputSource {
@@ -123,10 +138,7 @@ impl CachedAvio {
         shutdown_cache_on_drop: bool,
     ) -> std::result::Result<Self, String> {
         cache.begin_metadata_probe();
-        let reader = Box::into_raw(Box::new(CachedAvioReader {
-            cache: cache.clone(),
-            read_pos: 0,
-        }));
+        let reader = Box::into_raw(Box::new(CachedAvioReader::new(cache.clone())));
         let buffer = unsafe { ffi::av_malloc(FFMPEG_AVIO_BUFFER_SIZE as usize) }.cast::<u8>();
         if buffer.is_null() {
             unsafe { drop(Box::from_raw(reader)) };
@@ -169,6 +181,22 @@ impl CachedAvio {
 
     pub(super) fn cache(&self) -> HttpRingCache {
         self.cache.clone()
+    }
+
+    pub(super) fn begin_demux_input(&mut self, generation: u64, current: &Arc<AtomicU64>) {
+        // SAFETY: Only the demux owner calls this between FFmpeg calls. Its
+        // AVIO context and opaque reader stay alive until CachedAvio::drop.
+        let (reader, io) = unsafe { (&mut *self.reader, &mut *self.ptr) };
+        reader.demux_input = Some(DemuxInput {
+            generation,
+            current: Arc::clone(current),
+        });
+        // FFmpeg retains a callback failure on the AVIO context. A cancelled
+        // read must not make the replacement seek see an immediate EOF.
+        if io.error == ffi::AVERROR_EXIT {
+            io.error = 0;
+            io.eof_reached = 0;
+        }
     }
 
     pub(super) fn shutdown_cache_on_drop(&mut self) {

@@ -82,7 +82,7 @@ use video::ffmpeg_raw_video_format;
 use video::{VideoFrameConvertContext, VideoFrameConverter, frame_size, video_frame_len};
 use worker::{
     AudioOutputDecision, AudioOutputLifecycle, FfmpegCommand, FfmpegControl, FfmpegPlaybackInput,
-    FfmpegWorker, drain_playback_commands, ffmpeg_interrupt_callback,
+    FfmpegWorker, drain_playback_commands,
 };
 
 fn normalize_playback_volume(volume: f32) -> f32 {

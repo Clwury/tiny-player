@@ -18,6 +18,12 @@ impl PlaybackPage {
             self.apply_backend_event(event, window, cx);
         }
         self.poll_video_presenter(window, cx);
+        if let Some(intent) = self
+            .session
+            .take_due_relative_seek(std::time::Instant::now())
+        {
+            self.dispatch_control(intent, cx);
+        }
         self.schedule_paused_backend_poll(cx);
         self.sync_playback_power(window, cx);
     }
@@ -178,6 +184,7 @@ impl PlaybackPage {
             match render_result {
                 Ok(Some(frame)) => {
                     self.replace_visible_frame(render_image(frame), window, cx);
+                    self.session.video_frame_presented();
                 }
                 Ok(None) => {}
                 Err(error) => {

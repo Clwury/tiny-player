@@ -7,10 +7,18 @@ use crate::player::model::{
     timeline::effective_playback_paused,
     volume::PlaybackVolumeState,
 };
+use std::time::{Duration, Instant};
 use tiny_playback::{
     BackendCommand, PlaybackRateChange, PlaybackSeekMode, PlaybackTrack, PlaybackTrackKind,
     PlaybackVolumeSettings, clamp_playback_volume,
 };
+
+const RELATIVE_SEEK_FRAME_WAIT: Duration = Duration::from_millis(300);
+
+struct PendingFastSeek {
+    started_at: Instant,
+    position: f64,
+}
 
 pub(in crate::player) enum PlaybackIntent {
     TogglePause,
@@ -57,6 +65,7 @@ pub(super) struct ControlState {
     pub(super) volume: PlaybackVolumeState,
     pub(super) rate: f64,
     pub(super) error: Option<String>,
+    fast_seek: Option<PendingFastSeek>,
 }
 impl ControlState {
     pub(super) fn new(volume: PlaybackVolumeSettings, error: Option<String>) -> Self {
@@ -64,6 +73,7 @@ impl ControlState {
             volume: PlaybackVolumeState::new(volume),
             rate: 1.0,
             error,
+            fast_seek: None,
         }
     }
 }
@@ -295,17 +305,32 @@ impl PlaybackSessionController {
                 if !self.controls_view().can_seek {
                     return ControlUpdate::default();
                 }
+                // PlaybackRestart can clear the pending position and publish
+                // a keyframe timestamp before the presenter shows that frame.
+                let waiting = self.waiting_for_seek_frame(Instant::now());
                 let position = self
                     .timeline
                     .progress_drag_position
+                    .or(self.timeline.queued_seek_position)
                     .or(self.timeline.pending_seek_position)
+                    .or(waiting)
                     .or(self.timeline.position)
                     .unwrap_or(0.0)
                     + delta;
+                if let (Some(submitted), Some(duration)) = (waiting, self.timeline.duration) {
+                    let target = clamp_playback_position(position, duration);
+                    self.timeline.progress_drag_position = None;
+                    self.timeline.queued_seek_position = (target != submitted).then_some(target);
+                    return ControlUpdate {
+                        notify: true,
+                        ..Default::default()
+                    };
+                }
                 self.seek(position, PlaybackSeekMode::Fast, execute)
             }
             PlaybackIntent::Seek { position, mode } => self.seek(position, mode, execute),
             PlaybackIntent::PreviewSeek(position) => {
+                self.timeline.queued_seek_position = None;
                 let changed = self
                     .timeline
                     .progress_drag_position
@@ -345,6 +370,45 @@ impl PlaybackSessionController {
                 )
             }
         }
+    }
+
+    // Like mpv, give an in-flight seek a chance to deliver one frame. Repeats
+    // only move the target and never extend the previous dispatch's deadline.
+    fn waiting_for_seek_frame(&self, now: Instant) -> Option<f64> {
+        self.controls
+            .fast_seek
+            .as_ref()
+            .filter(|seek| {
+                now.saturating_duration_since(seek.started_at) < RELATIVE_SEEK_FRAME_WAIT
+            })
+            .map(|seek| seek.position)
+    }
+
+    pub(in crate::player) fn video_frame_presented(&mut self) {
+        // PlaybackRestart marks a decoded frame. Let the asynchronous
+        // presenter actually display it before the next discard_pending.
+        if self.timeline.pending_seek_position.is_none() {
+            self.controls.fast_seek = None;
+        }
+    }
+
+    pub(in crate::player) fn take_due_relative_seek(
+        &mut self,
+        now: Instant,
+    ) -> Option<PlaybackIntent> {
+        let position = self.timeline.queued_seek_position?;
+        if !self.controls_view().can_seek || self.reporting.is_closed() {
+            self.timeline.queued_seek_position = None;
+            return None;
+        }
+        if self.waiting_for_seek_frame(now).is_some() {
+            return None;
+        }
+        self.timeline.queued_seek_position = None;
+        Some(PlaybackIntent::Seek {
+            position,
+            mode: PlaybackSeekMode::Fast,
+        })
     }
 
     fn set_volume(
@@ -403,6 +467,12 @@ impl PlaybackSessionController {
         });
         let success = matches!(&result, Some(Ok(())));
         self.timeline.progress_drag_position = None;
+        self.timeline.queued_seek_position = None;
+        self.controls.fast_seek =
+            (success && mode == PlaybackSeekMode::Fast).then(|| PendingFastSeek {
+                started_at: Instant::now(),
+                position,
+            });
         if success {
             self.timeline.ended = false;
             self.timeline.position = Some(position);
@@ -439,6 +509,7 @@ impl PlaybackSessionController {
         let position_seconds = self
             .timeline
             .progress_drag_position
+            .or(self.timeline.queued_seek_position)
             .or(self.timeline.position)
             .unwrap_or(0.0);
         let command = match kind {
@@ -464,6 +535,9 @@ impl PlaybackSessionController {
                 }
             }
             if index.is_some() {
+                // A track switch already seeks to position_seconds.
+                self.timeline.queued_seek_position = None;
+                self.controls.fast_seek = None;
                 self.timeline.buffering = self.timeline.loaded;
             }
         } else {

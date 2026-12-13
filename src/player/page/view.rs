@@ -66,7 +66,8 @@ impl Render for PlaybackPage {
             has_visible_frame: current_frame.is_some(),
             playback_paused: self.session.timeline().paused,
             playback_buffering: self.session.timeline().buffering,
-            pending_seek: self.session.timeline().pending_seek_position.is_some(),
+            pending_seek: self.session.timeline().pending_seek_position.is_some()
+                || self.session.timeline().queued_seek_position.is_some(),
             video_presenter_needs_frame,
         }) {
             window.request_animation_frame();

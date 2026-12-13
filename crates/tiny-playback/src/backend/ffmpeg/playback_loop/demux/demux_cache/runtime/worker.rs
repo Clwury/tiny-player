@@ -101,6 +101,14 @@ pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn run_demux_packet_c
         session_id,
     );
     let cached_input = input.cached_io_cache();
+    let current_input_generation = Arc::clone(
+        &shared
+            .state
+            .lock()
+            .expect("FFmpeg demux packet cache poisoned")
+            .demux_input_generation,
+    );
+    let mut active_input_generation = None;
     let mut read_recovery = DemuxReadRecovery::new(
         cached_input
             .as_ref()
@@ -113,7 +121,7 @@ pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn run_demux_packet_c
     let mut packet = match AvPacket::new() {
         Ok(packet) => packet,
         Err(error) => {
-            shared.set_error(error);
+            shared.set_error(error, None);
             return input;
         }
     };
@@ -131,9 +139,15 @@ pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn run_demux_packet_c
             continue;
         };
         let demux_input_generation = permit.input_generation;
+        // Use the permit's snapshot for every callback in both av_seek_frame
+        // and av_read_frame, even if a seek arrives before the first callback.
+        if active_input_generation != Some(demux_input_generation) {
+            input.begin_demux_input(demux_input_generation, &current_input_generation);
+            active_input_generation = Some(demux_input_generation);
+        }
         timeline.set_selected_streams(shared.selected_streams());
         if let Some(request) = permit.seek_request {
-            if shared.should_skip_seek_request(&request) {
+            if shared.seek_superseded(demux_input_generation, request.seek_generation) {
                 tracing::debug!(
                     ?request.session_id,
                     position_seconds = request.position_seconds,
@@ -160,8 +174,7 @@ pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn run_demux_packet_c
                 "FFmpeg demux thread applying low-level seek"
             );
             if let Err(error) = input.seek_stream(video_stream, seek_position_seconds) {
-                if shared.should_discard_demux_seek_result(demux_input_generation, seek_generation)
-                {
+                if shared.seek_superseded(demux_input_generation, seek_generation) {
                     tracing::debug!(
                         ?request.session_id,
                         position_seconds = request.position_seconds,
@@ -174,10 +187,10 @@ pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn run_demux_packet_c
                     );
                     continue;
                 }
-                shared.set_error(error);
+                shared.set_error(error, Some(demux_input_generation));
                 continue;
             }
-            if shared.should_discard_demux_seek_result(demux_input_generation, seek_generation) {
+            if shared.seek_superseded(demux_input_generation, seek_generation) {
                 tracing::debug!(
                     ?request.session_id,
                     position_seconds = request.position_seconds,
@@ -207,7 +220,7 @@ pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn run_demux_packet_c
             }
             timeline.reset(
                 request.position_seconds,
-                request.session_id,
+                shared.session_id(),
                 &shared.event_tx,
             );
         }
@@ -292,7 +305,7 @@ pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn run_demux_packet_c
                     }
                 }
                 Ok(None) => {}
-                Err(error) => shared.set_error(error),
+                Err(error) => shared.set_error(error, Some(demux_input_generation)),
             }
             packet.unref();
             // Yield after each appended packet so the coordinator pump — which feeds
@@ -389,7 +402,10 @@ pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn run_demux_packet_c
             );
         }
         if matches!(action, DemuxReadErrorAction::Fatal) {
-            shared.set_error(format!("FFmpeg 读取媒体包失败：{error}"));
+            shared.set_error(
+                format!("FFmpeg 读取媒体包失败：{error}"),
+                Some(demux_input_generation),
+            );
             continue;
         }
         if let (Some(cache), Some(observed_generation)) =

@@ -218,14 +218,15 @@ fn cached_resume_finishing_video_does_not_clear_audio_or_subtitle_overlap() {
 #[test]
 fn cached_resume_keeps_refreshing_after_a_second_cached_seek() {
     let (shared, cache) = fixture();
-    let (old_input_generation, new_input_generation, pending_seek_generation) = {
+    {
         let mut state = shared.state.lock().unwrap();
         for second in 0..5 {
             state.append_packet(video(second));
         }
         archive_and_seek(&mut state);
         state.append_packet(video(1));
-        let old = state.demux_input_generation;
+        let old = state.demux_input_generation();
+        let previous_seeks = state.low_level_seeks;
         assert!(
             state
                 .seek_cached_with_generation(
@@ -236,15 +237,89 @@ fn cached_resume_keeps_refreshing_after_a_second_cached_seek() {
                 )
                 .is_some()
         );
-        let request = state.take_seek_request().unwrap();
+        assert!(state.take_seek_request().is_none());
+        assert_eq!(state.demux_input_generation(), old);
+        assert_eq!(state.low_level_seeks, previous_seeks);
         for second in 0..6 {
             state.append_packet(video(second));
         }
-        (old, state.demux_input_generation, request.seek_generation)
-    };
-    assert!(new_input_generation > old_input_generation);
-    assert_eq!(pending_seek_generation, 9);
+    }
     assert_eq!(read_video(&cache), vec![1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn cached_resume_survives_a_new_reader_before_and_after_the_worker_takes_it() {
+    let (shared, cache) = fixture();
+    let initial = shared.control.request_seek();
+    let input = {
+        let mut state = shared.state.lock().unwrap();
+        for second in 0..5 {
+            state.append_packet(video(second));
+        }
+        state.request_seek(100.0, PlaybackSessionId(2), initial, 100_000_000_000);
+        state.append_packet(video(100));
+        state
+            .seek_cached_with_generation(
+                500_000_000,
+                PlaybackSeekMode::Fast,
+                PlaybackSessionId(3),
+                initial,
+            )
+            .unwrap();
+        state.demux_input_generation()
+    };
+    let second = shared.control.request_seek();
+    assert!(matches!(
+        cache.seek(1.5, PlaybackSeekMode::Fast, PlaybackSessionId(4), second),
+        DemuxSeekResult::Cached(_)
+    ));
+    let permit = shared.wait_for_demux_permit().unwrap();
+    let resume = permit.seek_request.unwrap();
+    assert_eq!(permit.input_generation, input);
+    assert_eq!(resume.session_id, PlaybackSessionId(4));
+    assert_eq!(resume.seek_generation, second);
+
+    let third = shared.control.request_seek();
+    assert!(!shared.seek_superseded(input, second));
+    assert!(matches!(
+        cache.seek(2.5, PlaybackSeekMode::Fast, PlaybackSessionId(5), third),
+        DemuxSeekResult::Cached(_)
+    ));
+    assert!(!shared.seek_superseded(input, second));
+    assert_eq!(shared.session_id(), PlaybackSessionId(5));
+    assert!(shared.state.lock().unwrap().seek_request.is_none());
+
+    let fourth = shared.control.request_seek();
+    assert_eq!(
+        cache.seek(300.0, PlaybackSeekMode::Fast, PlaybackSessionId(6), fourth),
+        DemuxSeekResult::Requested
+    );
+    assert!(shared.seek_superseded(input, second));
+    assert!(!shared.mark_eof(input));
+    shared.set_error("obsolete resume".into(), Some(input));
+    assert!(shared.state.lock().unwrap().error.is_none());
+}
+
+#[test]
+fn cached_seek_reissues_a_failed_resume_instead_of_reusing_it() {
+    let (shared, cache) = fixture();
+    {
+        let mut state = shared.state.lock().unwrap();
+        for second in 0..5 {
+            state.append_packet(video(second));
+        }
+        archive_and_seek(&mut state);
+    }
+    let old = shared.demux_input_generation();
+    shared.set_error("resume failed".into(), Some(old));
+    let next = shared.control.request_seek();
+    assert!(matches!(
+        cache.seek(1.5, PlaybackSeekMode::Fast, PlaybackSessionId(4), next),
+        DemuxSeekResult::Cached(_)
+    ));
+    assert_ne!(shared.demux_input_generation(), old);
+    let permit = shared.wait_for_demux_permit().unwrap();
+    assert_eq!(permit.seek_request.unwrap().seek_generation, next);
 }
 
 #[test]
