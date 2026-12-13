@@ -32,6 +32,37 @@ fn pause_sidebar_switch(
 }
 
 #[gpui::test]
+fn sidebar_loading_replaces_the_auto_start_badge_even_on_hover(cx: &mut TestAppContext) {
+    const BADGE: &str = "sidebar-server-auto-start-login-required";
+    const LOADING: &str = "sidebar-server-loading-login-required";
+    const MORE: &str = "sidebar-server-more-login-required";
+
+    let (app, cx) = sidebar_window(cx);
+    app.update(cx, |app, cx| {
+        app.server_feature.test_catalog_mut().auto_start_server_id = Some("login-required".into());
+        app.sync_home_servers(cx);
+    });
+    cx.run_until_parked();
+    let badge = cx.debug_bounds(BADGE).unwrap();
+    let row = cx.debug_bounds("sidebar-server-login-required").unwrap();
+    let first = cx.debug_bounds("sidebar-server-first").unwrap();
+
+    pause_sidebar_switch(&app, cx);
+    for target in [row, first] {
+        cx.simulate_mouse_move(target.center(), None, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds(LOADING), Some(badge));
+        assert!(cx.debug_bounds(BADGE).is_none());
+        assert!(cx.debug_bounds(MORE).is_none());
+    }
+
+    cx.simulate_click(first.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(LOADING).is_none());
+    assert_eq!(cx.debug_bounds(BADGE), Some(badge));
+}
+
+#[gpui::test]
 fn sidebar_login_preserves_home_until_success_and_stays_on_home_on_failure(
     cx: &mut TestAppContext,
 ) {
@@ -120,13 +151,26 @@ fn reselecting_the_same_server_rejects_the_cancelled_attempt(cx: &mut TestAppCon
 
 #[gpui::test]
 fn cancelling_or_replacing_sidebar_switch_ignores_its_late_response(cx: &mut TestAppContext) {
-    for action in ["current", "other", "back", "add"] {
+    for action in ["current", "other", "back", "add", "menu"] {
         let (app, cx) = sidebar_window(cx);
         let (requested, token, original_home) = pause_sidebar_switch(&app, cx);
         let selector = match action {
             "current" => "sidebar-server-first",
             "other" => "sidebar-server-second",
             "back" => "home-back",
+            "menu" => {
+                let loading = cx.debug_bounds("sidebar-server-login-required").unwrap();
+                cx.simulate_mouse_move(loading.center(), None, Modifiers::default());
+                cx.run_until_parked();
+                assert!(
+                    cx.debug_bounds("sidebar-server-more-login-required")
+                        .is_none()
+                );
+                let row = cx.debug_bounds("sidebar-server-second").unwrap();
+                cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+                cx.run_until_parked();
+                "sidebar-server-more-second"
+            }
             _ => "sidebar-add-server",
         };
         let target = cx.debug_bounds(selector).unwrap();
@@ -158,6 +202,7 @@ fn cancelling_or_replacing_sidebar_switch_ignores_its_late_response(cx: &mut Tes
                 Page::Playback { .. } => panic!("unexpected playback"),
             }
             assert_eq!(app.add_server_dialog.is_some(), action == "add");
+            assert_eq!(app.open_server_menu.is_some(), action == "menu");
         });
         cx.run_until_parked();
         assert!(

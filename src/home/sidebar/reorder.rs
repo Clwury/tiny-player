@@ -5,7 +5,10 @@ use gpui::{
 use crate::{
     server::SidebarServer,
     theme,
-    ui::{radius, server_icon::server_icon},
+    ui::{
+        radius,
+        server_icon::{auto_start_badge, server_icon},
+    },
 };
 
 #[derive(Clone, Debug)]
@@ -17,18 +20,14 @@ pub(crate) struct SidebarReorder {
 #[derive(Clone)]
 pub(super) struct DraggedSidebarServer {
     pub(super) owner: EntityId,
-    pub(super) server_id: String,
-    title: String,
-    icon_url: Option<String>,
+    pub(super) server: SidebarServer,
 }
 
 impl DraggedSidebarServer {
     pub(super) fn new(server: &SidebarServer, owner: EntityId) -> Self {
         Self {
             owner,
-            server_id: server.id.clone(),
-            title: server.title.clone(),
-            icon_url: server.icon_url.clone(),
+            server: server.clone(),
         }
     }
 }
@@ -49,13 +48,14 @@ impl Render for DraggedSidebarServer {
             .opacity(0.9)
             .text_sm()
             .text_color(theme.foreground)
-            .child(server_icon(self.icon_url.as_deref(), 18.0))
+            .child(server_icon(self.server.icon_url.as_deref(), 18.0))
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .child(self.title.clone()),
+                    .child(self.server.title.clone()),
             )
+            .children(self.server.auto_start.then(|| auto_start_badge(cx)))
     }
 }

@@ -12,7 +12,7 @@ use crate::{
 use gpui::{
     App, Context, Corners, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
-    div, prelude::FluentBuilder, px, svg, uniform_list,
+    div, prelude::FluentBuilder, px, uniform_list,
 };
 use std::rc::Rc;
 use uuid::Uuid;
@@ -88,44 +88,14 @@ pub(crate) fn icon_picker<T: 'static>(
     )
     .size_full()
     .track_scroll(&props.scroll);
-    let header = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(
-            div()
-                .text_lg()
-                .text_color(theme.foreground)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(crate::i18n::tr("选择图标", cx)),
-        )
-        .child(
-            div()
-                .id("close-server-icon-picker")
-                .debug_selector(|| "close-server-icon-picker".into())
-                .aria_label(crate::i18n::tr("关闭图标选择器", cx))
-                .cursor_pointer()
-                .flex()
-                .flex_none()
-                .size(px(28.0))
-                .items_center()
-                .justify_center()
-                .rounded(radius::CONTROL)
-                .hover(move |style| style.bg(theme.secondary_hover))
-                .child(
-                    svg()
-                        .path("icons/window-close.svg")
-                        .size(px(18.0))
-                        .text_color(theme.foreground),
-                )
-                .on_click({
-                    let on_intent = on_intent.clone();
-                    move |_, window, cx| {
-                        cx.stop_propagation();
-                        on_intent(IconPickerIntent::Close, window, cx);
-                    }
-                }),
-        );
+    let on_close = on_intent.clone();
+    let header = super::dialog_header(
+        "选择图标",
+        "close-server-icon-picker",
+        "关闭图标选择器",
+        move |_, window, cx| on_close(IconPickerIntent::Close, window, cx),
+        cx,
+    );
     let panel = div()
         .id("server-icon-picker")
         .debug_selector(|| "server-icon-picker".into())

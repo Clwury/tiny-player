@@ -18,6 +18,9 @@ use super::{
     },
 };
 
+// Home and application notifications render at priorities up to 4.
+const SERVER_OVERLAY_PRIORITY: usize = 5;
+
 impl TinyApp {
     fn render_content(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let close_menu = cx.listener(Self::close_server_menu);
@@ -50,7 +53,7 @@ impl TinyApp {
                             self.server_view_listener(cx),
                             cx,
                         ))
-                        .with_priority(2),
+                        .with_priority(SERVER_OVERLAY_PRIORITY),
                     )
                 } else {
                     this
@@ -175,15 +178,18 @@ impl Render for TinyApp {
                     .child(self.render_content(cx)),
             )
             .when_some(dialog, |this, dialog| {
-                this.child(dialog.read(cx).render_layer(
+                let layer = dialog.read(cx).render_layer(
                     dialog.clone(),
                     corners,
                     close_dialog,
                     submit_dialog,
                     cx,
-                ))
+                );
+                this.child(deferred(layer).with_priority(SERVER_OVERLAY_PRIORITY))
             })
-            .when_some(icon_picker, |this, picker| this.child(picker));
+            .when_some(icon_picker, |this, picker| {
+                this.child(deferred(picker).with_priority(SERVER_OVERLAY_PRIORITY))
+            });
 
         window_frame(content, frame_colors, !modal_open, window, cx)
     }

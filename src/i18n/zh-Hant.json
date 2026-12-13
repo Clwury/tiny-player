@@ -542,6 +542,7 @@
   "{stream} {duration}s 空闲": "{stream} {duration}s 閒置",
   "{stream} {duration}s 断供": "{stream} {duration}s 斷供",
   "关闭图标选择器": "關閉圖示選擇器",
+  "关闭服务器对话框": "關閉伺服器對話框",
   "恢复当前播放失败": "恢復目前播放失敗",
   "保存服务器失败：{error}": "儲存伺服器失敗：{error}",
   "添加服务器失败：{error}": "新增伺服器失敗：{error}",

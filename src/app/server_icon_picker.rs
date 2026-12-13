@@ -48,7 +48,7 @@ impl TinyApp {
         cx: &mut Context<Self>,
     ) {
         self.dismiss_server_menu(window, cx);
-        if !matches!(self.shell.page(), Page::Servers)
+        if !matches!(self.shell.page(), Page::Servers | Page::Home(_))
             || self.server_feature.selecting_server_id().is_some()
             || self.add_server_dialog.is_some()
             || self.server_icon_picker.is_some()
@@ -159,6 +159,7 @@ impl TinyApp {
         self.server_effects.icon.cancel();
         if self.server_feature.icon_picker().is_none() {
             reload_server_icon(&request.url, cx);
+            self.sync_home_servers(cx);
             self.dismiss_server_icon_picker(window, cx);
         } else {
             cx.notify();

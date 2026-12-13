@@ -22,6 +22,13 @@ impl HomePage {
         match intent {
             SidebarViewIntent::Back => cx.emit(HomeEvent::BackToServers),
             SidebarViewIntent::Add => cx.emit(HomeEvent::AddServer),
+            SidebarViewIntent::OpenMenu {
+                server_id,
+                position,
+            } => cx.emit(HomeEvent::OpenServerMenu {
+                server_id: server_id.clone(),
+                position: *position,
+            }),
             SidebarViewIntent::Settings => cx.emit(HomeEvent::OpenSettings),
             SidebarViewIntent::Root { root, refresh } => {
                 self.set_active_section(*root, window, cx);

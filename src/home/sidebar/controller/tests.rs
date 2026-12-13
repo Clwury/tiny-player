@@ -6,6 +6,7 @@ fn servers(ids: &[&str]) -> Vec<SidebarServer> {
             id: (*id).into(),
             title: format!("{id} title"),
             icon_url: None,
+            auto_start: false,
         })
         .collect()
 }

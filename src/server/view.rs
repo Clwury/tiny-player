@@ -12,7 +12,11 @@ use gpui::{
 
 use super::feature::{ServerCardVm, ServerMenuVm};
 use crate::ui::radius;
-use crate::{emby::ItemCounts, theme, ui::server_icon::server_icon};
+use crate::{
+    emby::ItemCounts,
+    theme,
+    ui::server_icon::{auto_start_badge, server_icon},
+};
 
 /// View actions carry only IDs and presentation coordinates. The shell maps
 /// these to domain intents and overlay lifecycle without giving UI credentials.
@@ -34,6 +38,52 @@ pub(crate) enum ServerViewIntent {
 }
 
 pub(crate) type ServerViewListener = Rc<dyn Fn(ServerViewIntent, &mut Window, &mut App)>;
+
+fn dialog_header(
+    title: &'static str,
+    close_id: &'static str,
+    close_label: &'static str,
+    on_close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = theme::get(cx);
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .text_lg()
+                .text_color(theme.foreground)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(crate::i18n::tr(title, cx)),
+        )
+        .child(
+            div()
+                .id(close_id)
+                .debug_selector(|| close_id.into())
+                .role(gpui::Role::Button)
+                .aria_label(crate::i18n::tr(close_label, cx))
+                .cursor_pointer()
+                .flex()
+                .flex_none()
+                .size(px(28.0))
+                .items_center()
+                .justify_center()
+                .rounded(radius::CONTROL)
+                .hover(move |style| style.bg(theme.secondary_hover))
+                .child(
+                    svg()
+                        .path("icons/window-close.svg")
+                        .size(px(18.0))
+                        .text_color(theme.foreground),
+                )
+                .on_click(move |event, window, cx| {
+                    cx.stop_propagation();
+                    on_close(event, window, cx);
+                }),
+        )
+}
 
 pub(crate) struct ServerGridProps {
     pub(crate) cards: Vec<(ServerCardVm, reorder::CardPosition)>,
@@ -141,6 +191,7 @@ const SERVER_CARD_LOADER_ANIMATION_MS: u64 = 1800;
 #[derive(Clone)]
 pub(crate) struct ServerContextMenu {
     pub(crate) position: Point<Pixels>,
+    pub(crate) anchor: gpui::Anchor,
     pub(crate) focus: FocusHandle,
     pub(crate) previous_focus: Option<FocusHandle>,
 }
@@ -362,19 +413,7 @@ fn server_card_content(
                         })
                         .when(auto_start, |this| {
                             this.child(
-                                div()
-                                    .id("server-auto-start")
-                                    .debug_selector(|| "server-auto-start".into())
-                                    .aria_label(crate::i18n::tr("自动启动", cx))
-                                    .flex()
-                                    .flex_none()
-                                    .size(px(16.0))
-                                    .child(
-                                        svg()
-                                            .path("icons/zap.svg")
-                                            .size_full()
-                                            .text_color(theme.accent),
-                                    ),
+                                auto_start_badge(cx).debug_selector(|| "server-auto-start".into()),
                             )
                         }),
                 ),
@@ -445,84 +484,119 @@ pub(crate) fn server_card_menu(
     let on_delete = on_intent.clone();
     let on_close_out = on_intent.clone();
 
-    anchored()
-        .position(menu.position)
-        .offset(point(px(4.0), px(4.0)))
-        .snap_to_window_with_margin(px(8.0))
-        .child(
-            div()
-                .id("server-context-menu")
-                .debug_selector(|| "server-context-menu".into())
-                .track_focus(&menu.focus)
-                .occlude()
-                .cursor_default()
-                .flex()
-                .flex_col()
-                .w(px(128.0))
-                .rounded(radius::SURFACE)
-                .border_1()
-                .border_color(theme.context_menu.border)
-                .bg(theme.context_menu.background)
-                .shadow_lg()
-                .p(px(4.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+    position_server_menu(
+        &menu,
+        div()
+            .id("server-context-menu")
+            .debug_selector(|| "server-context-menu".into())
+            .track_focus(&menu.focus)
+            .occlude()
+            .cursor_default()
+            .flex()
+            .flex_col()
+            .w(px(128.0))
+            .rounded(radius::SURFACE)
+            .border_1()
+            .border_color(theme.context_menu.border)
+            .bg(theme.context_menu.background)
+            .shadow_lg()
+            .p(px(4.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(move |_, window, cx| {
+                on_close_out(ServerViewIntent::CloseMenu, window, cx)
+            })
+            .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
                     cx.stop_propagation();
-                })
-                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down_out(move |_, window, cx| {
-                    on_close_out(ServerViewIntent::CloseMenu, window, cx)
-                })
-                .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        on_intent(ServerViewIntent::CloseMenu, window, cx);
-                    }
-                })
-                .child(menu_item(
-                    (menu_id.clone(), "edit"),
-                    "编辑",
-                    false,
-                    move |window, cx| {
-                        on_edit(ServerViewIntent::Edit(edit_id.clone()), window, cx);
-                    },
-                    cx,
-                ))
-                .child(menu_item(
-                    (menu_id.clone(), "choose-icon"),
-                    "选择图标",
-                    false,
-                    move |window, cx| {
-                        on_icon(ServerViewIntent::ChooseIcon(icon_id.clone()), window, cx);
-                    },
-                    cx,
-                ))
-                .child(menu_item(
-                    (menu_id.clone(), "auto-start"),
-                    if vm.auto_start {
-                        "取消自动启动"
-                    } else {
-                        "自动启动"
-                    },
-                    false,
-                    move |window, cx| {
-                        on_auto_start(
-                            ServerViewIntent::ToggleAutoStart(auto_start_id.clone()),
-                            window,
-                            cx,
-                        );
-                    },
-                    cx,
-                ))
-                .child(menu_item(
-                    (menu_id, "delete"),
-                    "删除",
-                    true,
-                    move |window, cx| {
-                        on_delete(ServerViewIntent::Delete(delete_id.clone()), window, cx);
-                    },
-                    cx,
-                )),
-        )
+                    on_intent(ServerViewIntent::CloseMenu, window, cx);
+                }
+            })
+            .child(menu_item(
+                (menu_id.clone(), "edit"),
+                "编辑",
+                false,
+                move |window, cx| {
+                    on_edit(ServerViewIntent::Edit(edit_id.clone()), window, cx);
+                },
+                cx,
+            ))
+            .child(menu_item(
+                (menu_id.clone(), "choose-icon"),
+                "选择图标",
+                false,
+                move |window, cx| {
+                    on_icon(ServerViewIntent::ChooseIcon(icon_id.clone()), window, cx);
+                },
+                cx,
+            ))
+            .child(menu_item(
+                (menu_id.clone(), "auto-start"),
+                if vm.auto_start {
+                    "取消自动启动"
+                } else {
+                    "自动启动"
+                },
+                false,
+                move |window, cx| {
+                    on_auto_start(
+                        ServerViewIntent::ToggleAutoStart(auto_start_id.clone()),
+                        window,
+                        cx,
+                    );
+                },
+                cx,
+            ))
+            .child(menu_item(
+                (menu_id, "delete"),
+                "删除",
+                true,
+                move |window, cx| {
+                    on_delete(ServerViewIntent::Delete(delete_id.clone()), window, cx);
+                },
+                cx,
+            )),
+    )
+}
+
+fn position_server_menu(menu: &ServerContextMenu, panel: impl IntoElement) -> gpui::AnyElement {
+    let position = menu.position;
+    if menu.anchor != gpui::Anchor::TopRight {
+        return anchored()
+            .anchor(menu.anchor)
+            .position(position)
+            .offset(point(px(4.0), px(4.0)))
+            .snap_to_window_with_margin(px(8.0))
+            .child(panel)
+            .into_any_element();
+    }
+
+    // GPUI's anchored() rounds to whole logical pixels. Keep the sidebar
+    // button's device-pixel edge even at fractional display scales.
+    let mut panel = panel.into_any_element();
+    gpui::canvas(
+        move |_, window, cx| {
+            let viewport = window.viewport_size();
+            let size = panel.layout_as_root(viewport.into(), window, cx);
+            let margin = px(8.0) + window.client_inset().unwrap_or_default();
+            let origin = point(
+                (position.x - size.width)
+                    .min(viewport.width - size.width - margin)
+                    .max(margin),
+                (position.y + px(4.0))
+                    .min(viewport.height - size.height - margin)
+                    .max(margin),
+            );
+            panel.prepaint_at(origin, window, cx);
+            panel
+        },
+        |_, mut panel, window, cx| panel.paint(window, cx),
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
 }
 
 fn menu_item(

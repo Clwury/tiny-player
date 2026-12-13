@@ -1,6 +1,6 @@
 use crate::images::server_icons::tests::{mock_icon, stub_icon};
 
-use gpui::{Context, ParentElement as _, Render, TestAppContext, size};
+use gpui::{Context, Render, TestAppContext, size};
 
 use super::*;
 

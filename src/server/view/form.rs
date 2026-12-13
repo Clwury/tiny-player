@@ -1,7 +1,8 @@
+use std::rc::Rc;
+
 use gpui::{
     App, AppContext, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, deferred, div,
-    prelude::FluentBuilder, px,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::ui::radius;
@@ -186,6 +187,8 @@ impl AddServerDialogState {
     ) -> impl IntoElement {
         let theme = theme::get(cx);
         let view = self.controller.view();
+        let on_cancel = Rc::new(on_cancel);
+        let on_close = on_cancel.clone();
 
         div()
             .absolute()
@@ -208,6 +211,7 @@ impl AddServerDialogState {
             .overflow_hidden()
             .child(
                 div()
+                    .debug_selector(|| "server-dialog".into())
                     .flex()
                     .flex_col()
                     .w(px(560.0))
@@ -218,13 +222,13 @@ impl AddServerDialogState {
                     .bg(theme.dialog_background)
                     .p_5()
                     .shadow_lg()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .child(crate::i18n::tr(view.title, cx)),
-                    )
+                    .child(super::dialog_header(
+                        view.title,
+                        "close-server-dialog",
+                        "关闭服务器对话框",
+                        move |event, window, cx| on_close(event, window, cx),
+                        cx,
+                    ))
                     .child(self.render_form(dialog.clone(), cx))
                     .child(
                         div()
@@ -233,7 +237,9 @@ impl AddServerDialogState {
                             .gap_2()
                             .child(
                                 dialog_button("cancel-add-server", "取消", false, false, cx)
-                                    .on_click(on_cancel),
+                                    .on_click(move |event, window, cx| {
+                                        on_cancel(event, window, cx)
+                                    }),
                             )
                             .child(
                                 dialog_button(
@@ -248,7 +254,7 @@ impl AddServerDialogState {
                     ),
             )
             .when(!self.notifications.is_empty(), |this| {
-                this.child(deferred(self.render_notification_layer(dialog, cx)).with_priority(3))
+                this.child(self.render_notification_layer(dialog, cx))
             })
     }
 

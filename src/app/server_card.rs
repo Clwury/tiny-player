@@ -544,6 +544,34 @@ mod tests {
     }
 
     #[gpui::test]
+    fn top_right_close_dismisses_add_and_edit_server_dialogs(cx: &mut TestAppContext) {
+        let (app, cx) = servers_window(cx);
+        cx.simulate_resize(size(px(900.0), px(680.0)));
+        cx.run_until_parked();
+
+        for editing in [false, true] {
+            if editing {
+                let card = cx.debug_bounds("server-card-second").unwrap();
+                right_click(cx, card.center());
+                let edit = cx.debug_bounds("server-context-menu-编辑").unwrap();
+                cx.simulate_click(edit.center(), Modifiers::default());
+            } else {
+                app.update(cx, |app, cx| app.show_add_server_dialog(cx));
+            }
+            cx.run_until_parked();
+            let panel = cx.debug_bounds("server-dialog").unwrap();
+            let close = cx.debug_bounds("close-server-dialog").unwrap();
+            assert!(panel.contains(&close.center()));
+            assert!(close.left() > panel.center().x && close.bottom() < panel.center().y);
+            cx.simulate_click(close.center(), Modifiers::default());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("server-dialog").is_none());
+            assert!(app.read_with(cx, |app, _| app.add_server_dialog.is_none()));
+            assert_order(&app, cx, &["first", "second"]);
+        }
+    }
+
+    #[gpui::test]
     fn context_menu_stays_in_window_and_edits_the_right_clicked_server(cx: &mut TestAppContext) {
         let (app, cx) = servers_window(cx);
         cx.simulate_resize(size(px(500.0), px(200.0)));

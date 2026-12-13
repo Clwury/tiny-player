@@ -542,6 +542,7 @@
   "{stream} {duration}s 空闲": "{stream} {duration}s Idle",
   "{stream} {duration}s 断供": "{stream} {duration}s Starved",
   "关闭图标选择器": "Close icon picker",
+  "关闭服务器对话框": "Close server dialog",
   "恢复当前播放失败": "Failed to restore current playback",
   "保存服务器失败：{error}": "Failed to save server: {error}",
   "添加服务器失败：{error}": "Failed to add server: {error}",

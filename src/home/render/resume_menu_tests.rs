@@ -67,7 +67,7 @@ fn resume_menu_window(cx: &mut TestAppContext) -> (Entity<HomeContent>, &mut Vis
                 sidebar: crate::home::sidebar::controller::SidebarController::new(
                     server.id.clone(),
                     server.username.clone(),
-                    vec![crate::server::SidebarServer::from(&server)],
+                    vec![crate::server::SidebarServer::new(&server, false)],
                 ),
                 sidebar_scroll_handle: gpui::ScrollHandle::new(),
                 sidebar_reorder: None,

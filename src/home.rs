@@ -77,6 +77,10 @@ pub enum HomeEvent {
     BackToServers,
     SwitchServer(String),
     AddServer,
+    OpenServerMenu {
+        server_id: String,
+        position: gpui::Point<gpui::Pixels>,
+    },
     ReorderServer {
         server_id: String,
         target_id: String,
@@ -94,6 +98,7 @@ impl HomeEvent {
             Self::BackToServers => "home.back_to_servers",
             Self::SwitchServer(_) => "home.switch_server",
             Self::AddServer => "home.add_server",
+            Self::OpenServerMenu { .. } => "home.open_server_menu",
             Self::ReorderServer { .. } => "home.reorder_server",
             Self::SectionChanged => "home.section_changed",
             Self::TitleChanged => "home.title_changed",

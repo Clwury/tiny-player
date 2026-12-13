@@ -26,6 +26,27 @@ impl TinyApp {
                 match event {
                     HomeEvent::BackToServers => self.show_servers_page_from_home(cx),
                     HomeEvent::AddServer => self.show_add_server_dialog(cx),
+                    HomeEvent::OpenServerMenu {
+                        server_id,
+                        position,
+                    } => {
+                        if !matches!(self.shell.page(), super::Page::Home(_)) {
+                            return;
+                        }
+                        if self.server_feature.selecting_server_id().is_some() {
+                            self.cancel_server_selection(cx);
+                        }
+                        let owner = cx.entity_id();
+                        cx.with_window(owner, |window, cx| {
+                            self.open_server_context_menu(
+                                &server_id,
+                                position,
+                                gpui::Anchor::TopRight,
+                                window,
+                                cx,
+                            );
+                        });
+                    }
                     HomeEvent::ReorderServer {
                         server_id,
                         target_id,

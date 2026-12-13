@@ -1,6 +1,6 @@
 {
   "name": "离歌Emby专用",
-  "description": "图标更新请关注TG频道：@ligeicon ，您当前版本日期为261008",
+  "description": "图标更新请关注TG频道：@ligeicon ，您当前版本日期为261213",
   "icons": [
     {
       "name": "emby",
@@ -299,6 +299,10 @@
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/baihuajuyuan-emby.png"
     },
     {
+      "name": "baipiao-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/baipiao-emby.png"
+    },
+    {
       "name": "bangbangtang(1)-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/bangbangtang(1)-emby.png"
     },
@@ -337,6 +341,10 @@
     {
       "name": "Bmh-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/Bmh-emby.png"
+    },
+    {
+      "name": "Bocchijieshu(1)-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/Bocchijieshu(1)-emby.png"
     },
     {
       "name": "Bocchijieshu-emby",
@@ -391,8 +399,20 @@
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/chencheng(1)-emby.png"
     },
     {
+      "name": "chencheng(2)-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/chencheng(2)-emby.png"
+    },
+    {
       "name": "chencheng-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/chencheng-emby.png"
+    },
+    {
+      "name": "chenyu(1)-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/chenyu(1)-emby.png"
+    },
+    {
+      "name": "chenyu-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/chenyu-emby.png"
     },
     {
       "name": "Cherry-emby",
@@ -545,6 +565,10 @@
     {
       "name": "drama-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/drama-emby.png"
+    },
+    {
+      "name": "Driv-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/Driv-emby.png"
     },
     {
       "name": "DV-emby",
@@ -739,6 +763,14 @@
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/guaiporn-emby.png"
     },
     {
+      "name": "guangyin(1)-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/guangyin(1)-emby.png"
+    },
+    {
+      "name": "guangyin-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/guangyin-emby.png"
+    },
+    {
       "name": "gugu-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/gugu-emby.png"
     },
@@ -767,6 +799,10 @@
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/haitun-emby.png"
     },
     {
+      "name": "handou(1)-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/handou(1)-emby.png"
+    },
+    {
       "name": "handou-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/handou-emby.png"
     },
@@ -791,12 +827,20 @@
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/heikuangchangshare-emby.png"
     },
     {
+      "name": "heisexingqiwuBlack_Friday-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/heisexingqiwuBlack_Friday-emby.png"
+    },
+    {
       "name": "HelloBlock-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/HelloBlock-emby.png"
     },
     {
       "name": "hellohk-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/hellohk-emby.png"
+    },
+    {
+      "name": "hemashengxian-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/hemashengxian-emby.png"
     },
     {
       "name": "HG-emby",
@@ -1027,6 +1071,10 @@
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/Liminal(3)-emby.png"
     },
     {
+      "name": "Liminal(4)-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/Liminal(4)-emby.png"
+    },
+    {
       "name": "Liminal-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/Liminal-emby.png"
     },
@@ -1063,8 +1111,20 @@
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/long-emby.png"
     },
     {
+      "name": "longgong-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/longgong-emby.png"
+    },
+    {
       "name": "losernotice-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/losernotice-emby.png"
+    },
+    {
+      "name": "lueluelue-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/lueluelue-emby.png"
+    },
+    {
+      "name": "Lumen-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/Lumen-emby.png"
     },
     {
       "name": "Lunaris(1)-emby",
@@ -1085,6 +1145,10 @@
     {
       "name": "lustfulboy-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/lustfulboy-emby.png"
+    },
+    {
+      "name": "luxrealm-emby (2)",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/luxrealm-emby%20(2).png"
     },
     {
       "name": "Luxrealm-emby",
@@ -1219,6 +1283,10 @@
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/moli.png"
     },
     {
+      "name": "Monta-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/Monta-emby.png"
+    },
+    {
       "name": "mooguu(1)-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/mooguu(1)-emby.png"
     },
@@ -1267,6 +1335,10 @@
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/Msky-emby.png"
     },
     {
+      "name": "nahanguai-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/nahanguai-emby.png"
+    },
+    {
       "name": "Nanflix(1)-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/Nanflix(1)-emby.png"
     },
@@ -1277,6 +1349,10 @@
     {
       "name": "nangua",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/nangua.png"
+    },
+    {
+      "name": "Navyouqu9527-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/Navyouqu9527-emby.png"
     },
     {
       "name": "nayovo-emby",
@@ -1349,6 +1425,10 @@
     {
       "name": "nomaba-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/nomaba-emby.png"
+    },
+    {
+      "name": "nonmini-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/nonmini-emby.png"
     },
     {
       "name": "now(1)",
@@ -1543,12 +1623,12 @@
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/plus4-emby.png"
     },
     {
-      "name": "polo-emby",
-      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/polo-emby.png"
-    },
-    {
       "name": "Polo-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/Polo-emby.png"
+    },
+    {
+      "name": "polo-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/polo-emby.png"
     },
     {
       "name": "Porn-emby",
@@ -1959,6 +2039,14 @@
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/tufeide-emby.png"
     },
     {
+      "name": "UHD(1)-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/UHD(1)-emby.png"
+    },
+    {
+      "name": "UHD(2)-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/UHD(2)-emby.png"
+    },
+    {
       "name": "UHD-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/UHD-emby.png"
     },
@@ -2053,6 +2141,10 @@
     {
       "name": "xingmuNookReel-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/xingmuNookReel-emby.png"
+    },
+    {
+      "name": "xingmunova-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/xingmunova-emby.png"
     },
     {
       "name": "xingyinng-Lanxuan-emby",
@@ -2265,6 +2357,10 @@
     {
       "name": "zhipianren2-emby",
       "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/zhipianren2-emby.png"
+    },
+    {
+      "name": "zhixiang-emby",
+      "url": "https:\/\/raw.githubusercontent.com\/lige47\/QuanX-icon-rule\/main\/icon\/emby\/zhixiang-emby.png"
     },
     {
       "name": "zhongchouraise-emby",

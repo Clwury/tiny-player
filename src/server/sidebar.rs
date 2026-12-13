@@ -5,10 +5,11 @@ pub(crate) struct SidebarServer {
     pub(crate) id: String,
     pub(crate) title: String,
     pub(crate) icon_url: Option<String>,
+    pub(crate) auto_start: bool,
 }
 
-impl From<&crate::server::CachedServer> for SidebarServer {
-    fn from(server: &crate::server::CachedServer) -> Self {
+impl SidebarServer {
+    pub(crate) fn new(server: &crate::server::CachedServer, auto_start: bool) -> Self {
         Self {
             id: server.id.clone(),
             title: server
@@ -18,6 +19,7 @@ impl From<&crate::server::CachedServer> for SidebarServer {
                 .unwrap_or(&server.endpoint.address)
                 .to_owned(),
             icon_url: server.icon_url.clone(),
+            auto_start,
         }
     }
 }

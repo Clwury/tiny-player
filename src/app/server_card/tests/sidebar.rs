@@ -35,6 +35,276 @@ fn assert_saved_order(app: &Entity<TinyApp>, cx: &VisualTestContext, expected: &
     });
 }
 
+fn click_item(cx: &mut VisualTestContext, selector: &'static str) {
+    let item = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"));
+    cx.simulate_mouse_move(item.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_click(item.center(), Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn open_sidebar_menu(cx: &mut VisualTestContext, row: &'static str, button: &'static str) {
+    let bounds = cx.debug_bounds(row).unwrap();
+    cx.simulate_mouse_move(bounds.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    let more = cx
+        .debug_bounds(button)
+        .unwrap_or_else(|| panic!("hover on {row} should show {button}"));
+    assert!(more.center().x > bounds.center().x && bounds.contains(&more.center()));
+    click_item(cx, button);
+    let menu = cx.debug_bounds("server-context-menu").unwrap();
+    assert_eq!(menu.right(), more.right());
+    assert_eq!(menu.top(), more.bottom() + px(4.0));
+}
+
+#[gpui::test]
+fn sidebar_more_is_row_scoped_and_opens_the_card_menu_without_switching(cx: &mut TestAppContext) {
+    let (app, cx) = sidebar_window(cx);
+    let home = home_id(&app, cx);
+    let badge = cx.debug_bounds("sidebar-server-auto-start-first").unwrap();
+    assert!(cx.debug_bounds("sidebar-server-more-first").is_none());
+    assert!(cx.debug_bounds("sidebar-server-more-second").is_none());
+    open_sidebar_menu(cx, "sidebar-server-second", "sidebar-server-more-second");
+    assert!(cx.debug_bounds("sidebar-server-more-first").is_none());
+    for selector in [
+        "server-context-menu-编辑",
+        "server-context-menu-选择图标",
+        "server-context-menu-自动启动",
+        "server-context-menu-删除",
+    ] {
+        assert!(cx.debug_bounds(selector).is_some());
+    }
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.server_feature.menu().unwrap().server_id, "second");
+        assert!(app.server_feature.selecting_server_id().is_none());
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("server-context-menu").is_none());
+    let first = cx.debug_bounds("sidebar-server-first").unwrap();
+    cx.simulate_mouse_move(first.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    let more = cx.debug_bounds("sidebar-server-more-first").unwrap();
+    assert_eq!(more.center(), badge.center());
+    assert!(cx.debug_bounds("sidebar-server-auto-start-first").is_none());
+    assert!(cx.debug_bounds("sidebar-server-more-second").is_none());
+    cx.simulate_mouse_move(point(px(600.0), px(400.0)), None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("sidebar-server-more-first").is_none());
+    assert_eq!(
+        cx.debug_bounds("sidebar-server-auto-start-first"),
+        Some(badge)
+    );
+    assert_eq!(home_id(&app, cx), home);
+}
+
+fn painted_background_right(
+    cx: &mut VisualTestContext,
+    selector: &'static str,
+    color: impl FnOnce(&theme::TinyTheme) -> gpui::Hsla,
+) -> gpui::ScaledPixels {
+    let center = cx.debug_bounds(selector).unwrap().center();
+    cx.update(|window, cx| {
+        let background = color(theme::get(cx)).into();
+        let center = center.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| quad.background == background && quad.bounds.contains(&center))
+            .unwrap_or_else(|| panic!("missing painted background for {selector}"))
+            .bounds
+            .right()
+    })
+}
+
+#[gpui::test]
+fn sidebar_menu_aligns_with_the_painted_hover_background(cx: &mut TestAppContext) {
+    for scale in [
+        1.0, 1.1, 1.2, 1.25, 1.3, 1.333, 1.4, 1.5, 1.6, 1.75, 1.8, 2.0, 2.5,
+    ] {
+        let (_app, cx) = sidebar_window(cx);
+        cx.update(|window, _| window.set_scale_factor(scale));
+        cx.run_until_parked();
+        let row = cx.debug_bounds("sidebar-server-first").unwrap();
+        cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+        cx.run_until_parked();
+        let more = cx.debug_bounds("sidebar-server-more-first").unwrap();
+        cx.simulate_mouse_move(more.center(), None, Modifiers::default());
+        cx.run_until_parked();
+        let hover_right = painted_background_right(cx, "sidebar-server-more-first", |theme| {
+            theme.foreground.opacity(0.08)
+        });
+        cx.simulate_click(more.center(), Modifiers::default());
+        cx.run_until_parked();
+        let menu_right = painted_background_right(cx, "server-context-menu", |theme| {
+            theme.context_menu.background
+        });
+        assert_eq!(menu_right, hover_right, "scale={scale}");
+    }
+}
+
+#[gpui::test]
+fn sidebar_menu_uses_the_scrolled_button_edge_for_different_click_positions(
+    cx: &mut TestAppContext,
+) {
+    let (_app, cx) = sidebar_window(cx);
+    cx.simulate_resize(size(px(900.0), px(420.0)));
+    cx.run_until_parked();
+    let list = cx.debug_bounds("sidebar-servers").unwrap();
+    let before = cx.debug_bounds("sidebar-server-third").unwrap();
+    cx.simulate_mouse_move(list.center(), None, Modifiers::default());
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: list.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    cx.run_until_parked();
+    let row = cx.debug_bounds("sidebar-server-third").unwrap();
+    assert!(row.top() < before.top() && list.contains(&row.center()));
+    cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    let more = cx.debug_bounds("sidebar-server-more-third").unwrap();
+    for x in [more.left() + px(1.0), more.right() - px(1.0)] {
+        let position = point(x, more.center().y);
+        cx.simulate_mouse_move(position, None, Modifiers::default());
+        cx.simulate_click(position, Modifiers::default());
+        cx.run_until_parked();
+        let menu = cx.debug_bounds("server-context-menu").unwrap();
+        assert_eq!(menu.right(), more.right());
+        assert!(menu.bottom() <= px(420.0));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("server-context-menu").is_none());
+    }
+}
+
+#[gpui::test]
+fn sidebar_auto_start_badge_tracks_the_saved_choice_without_hover(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("servers.json");
+    let (app, cx) = sidebar_window(cx);
+    app.update(cx, |app, _| app.cache_save_path = Some(path.clone()));
+    let home = home_id(&app, cx);
+    assert!(cx.debug_bounds("sidebar-server-auto-start-first").is_some());
+    for (action, expected) in [
+        ("server-context-menu-自动启动", Some("second")),
+        ("server-context-menu-取消自动启动", None),
+    ] {
+        open_sidebar_menu(cx, "sidebar-server-second", "sidebar-server-more-second");
+        click_item(cx, action);
+        cx.simulate_mouse_move(point(px(600.0), px(400.0)), None, Modifiers::default());
+        cx.executor().advance_clock(Duration::from_millis(350));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("server-context-menu").is_none());
+        assert!(cx.debug_bounds("sidebar-server-more-second").is_none());
+        assert!(cx.debug_bounds("sidebar-server-auto-start-first").is_none());
+        assert_eq!(
+            cx.debug_bounds("sidebar-server-auto-start-second")
+                .is_some(),
+            expected.is_some()
+        );
+        assert_eq!(
+            storage::load_or_init_from(&path)
+                .unwrap()
+                .auto_start_server_id
+                .as_deref(),
+            expected
+        );
+        assert_eq!(home_id(&app, cx), home);
+    }
+}
+
+#[gpui::test]
+fn sidebar_menu_targets_the_chosen_server_for_icon_and_connection_edits(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    cx.update(crate::ui::server_icon::tests::stub_previews);
+    let (app, cx) = sidebar_window(cx);
+    app.update(cx, |app, cx| {
+        app.cache_save_path = Some(temp.path().join("servers.json"));
+        // A page notification overlaps the picker's close button at this size.
+        app.push_app_error_notification("网络连接失败", cx);
+    });
+    let home = home_id(&app, cx);
+
+    open_sidebar_menu(cx, "sidebar-server-second", "sidebar-server-more-second");
+    click_item(cx, "server-context-menu-选择图标");
+    assert!(cx.debug_bounds("server-icon-picker").is_some());
+    app.read_with(cx, |app, _| {
+        assert_eq!(
+            app.server_feature.icon_picker().unwrap().server_id,
+            "second"
+        );
+    });
+    click_item(cx, "close-server-icon-picker");
+    assert!(cx.debug_bounds("server-icon-picker").is_none());
+    for (row, button, id) in [
+        (
+            "sidebar-server-second",
+            "sidebar-server-more-second",
+            "second",
+        ),
+        ("sidebar-server-first", "sidebar-server-more-first", "first"),
+    ] {
+        open_sidebar_menu(cx, row, button);
+        click_item(cx, "server-context-menu-编辑");
+        app.update(cx, |app, cx| {
+            let dialog = app.add_server_dialog.clone().unwrap();
+            assert_eq!(dialog.read(cx).edit_server_id().as_deref(), Some(id));
+            let mut edited = app.server_feature.server(id).unwrap().clone();
+            edited.endpoint.address = "edited.example".into();
+            app.finish_save_server(dialog, Ok(edited), cx);
+        });
+        cx.run_until_parked();
+        if id == "second" {
+            assert_eq!(home_id(&app, cx), home);
+        } else {
+            assert!(cx.debug_bounds("server-card-first").is_some());
+        }
+    }
+}
+
+#[gpui::test]
+fn sidebar_delete_preserves_home_until_the_active_server_is_removed(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("servers.json");
+    let (app, cx) = sidebar_window(cx);
+    app.update(cx, |app, _| app.cache_save_path = Some(path.clone()));
+    let home = home_id(&app, cx);
+    open_sidebar_menu(cx, "sidebar-server-second", "sidebar-server-more-second");
+    click_item(cx, "server-context-menu-删除");
+    assert_eq!(home_id(&app, cx), home);
+    assert!(cx.debug_bounds("sidebar-server-second").is_none());
+    assert_saved_order(&app, cx, &["first", "third"]);
+
+    open_sidebar_menu(cx, "sidebar-server-first", "sidebar-server-more-first");
+    click_item(cx, "server-context-menu-删除");
+    assert!(cx.debug_bounds("server-card-third").is_some());
+    assert_saved_order(&app, cx, &["third"]);
+    assert!(
+        storage::load_or_init_from(&path)
+            .unwrap()
+            .auto_start_server_id
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn pressing_the_more_button_does_not_start_a_row_drag(cx: &mut TestAppContext) {
+    let (app, cx) = sidebar_window(cx);
+    let second = cx.debug_bounds("sidebar-server-second").unwrap();
+    cx.simulate_mouse_move(second.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    let button = cx.debug_bounds("sidebar-server-more-second").unwrap();
+    begin_drag(cx, button.center());
+    assert!(!cx.update(|_, cx| cx.has_active_drag()));
+    drop_at(cx, point(px(600.0), px(400.0)));
+    assert_saved_order(&app, cx, &["first", "second", "third"]);
+    assert!(cx.debug_bounds("server-context-menu").is_none());
+}
+
 #[gpui::test]
 fn adding_from_sidebar_keeps_home_and_appends_to_both_server_lists(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();

@@ -39,13 +39,18 @@ impl ServerController {
         self.server(self.catalog.auto_start_server_id.as_deref()?)
     }
 
+    fn is_auto_start(&self, id: &str) -> bool {
+        self.catalog.auto_start_server_id.as_deref() == Some(id)
+    }
+
     pub(crate) fn sidebar_servers(&self) -> Vec<SidebarServer> {
         self.catalog
             .servers
             .iter()
-            .map(SidebarServer::from)
+            .map(|server| SidebarServer::new(server, self.is_auto_start(&server.id)))
             .collect()
     }
+
     pub(crate) fn menu(&self) -> Option<ServerMenuVm> {
         let id = self.menu_server_id.as_ref()?;
         self.catalog
@@ -54,7 +59,7 @@ impl ServerController {
             .any(|server| &server.id == id)
             .then(|| ServerMenuVm {
                 server_id: id.clone(),
-                auto_start: self.catalog.auto_start_server_id.as_ref() == Some(id),
+                auto_start: self.is_auto_start(id),
             })
     }
 
@@ -77,7 +82,7 @@ impl ServerController {
             icon_url: server.icon_url.clone(),
             counts: self.counts.get(id).cloned(),
             loading: self.selecting_server_id() == Some(id),
-            auto_start: self.catalog.auto_start_server_id.as_deref() == Some(id),
+            auto_start: self.is_auto_start(id),
             placeholder: self
                 .reorder
                 .as_ref()

@@ -23,7 +23,13 @@ impl TinyApp {
             ServerViewIntent::OpenMenu {
                 server_id,
                 position,
-            } => self.open_server_context_menu(server_id, *position, window, cx),
+            } => self.open_server_context_menu(
+                server_id,
+                *position,
+                gpui::Anchor::TopLeft,
+                window,
+                cx,
+            ),
             ServerViewIntent::CloseMenu => self.dismiss_server_menu(window, cx),
             ServerViewIntent::BeginReorder(id) => self.begin_server_reorder(id, window, cx),
             ServerViewIntent::PreviewReorder(index) => self.preview_server_reorder(*index, cx),

@@ -127,8 +127,9 @@ impl TinyApp {
         &mut self,
         server_id: &str,
         position: Point<Pixels>,
+        anchor: gpui::Anchor,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut gpui::App,
     ) {
         if self.server_icon_picker.is_some() || self.add_server_dialog.is_some() {
             return;
@@ -148,22 +149,23 @@ impl TinyApp {
         focus.focus(window, cx);
         self.open_server_menu = Some(ServerContextMenu {
             position,
+            anchor,
             focus,
             previous_focus,
         });
-        cx.notify();
+        window.refresh();
     }
 
     pub(super) fn open_edit_server_dialog(
         &mut self,
         server: &CachedServer,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.server_icon_picker.is_some() {
             return;
         }
-        self.clear_server_menu();
+        self.dismiss_server_menu(window, cx);
         self.clear_server_notifications();
         if let Some(props) = self.server_feature.edit_form(&server.id) {
             self.server_effects.save.cancel();

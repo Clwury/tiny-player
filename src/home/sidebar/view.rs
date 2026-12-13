@@ -7,22 +7,32 @@ use crate::home::{
 use crate::{
     app_metadata::APP_NAME,
     theme,
-    ui::{radius, server_icon::server_icon},
+    ui::{
+        radius,
+        server_icon::{auto_start_badge, server_icon},
+    },
 };
 use gpui::{
     Animation, AnimationExt as _, App, AppContext as _, ClickEvent, Corners, DragMoveEvent,
     EntityId, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Transformation, Window, div,
-    percentage, prelude::FluentBuilder, px, svg,
+    Point, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Transformation, Window,
+    div, percentage, prelude::FluentBuilder, px, svg,
 };
-use std::{rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 pub(in crate::home) enum SidebarViewIntent {
     Back,
     Add,
     Settings,
-    Root { root: HomeRoot, refresh: bool },
+    Root {
+        root: HomeRoot,
+        refresh: bool,
+    },
     Select(String),
+    OpenMenu {
+        server_id: String,
+        position: Point<Pixels>,
+    },
     BeginReorder(String),
     PreviewReorder(usize),
     FinishReorder(bool),
@@ -310,6 +320,7 @@ fn server_list_item(
     div()
         .id((gpui::ElementId::from("sidebar-server"), server_id.clone()))
         .debug_selector(move || format!("sidebar-server-{server_id}"))
+        .group("sidebar-server")
         .flex()
         .flex_none()
         .h(px(36.0))
@@ -317,7 +328,8 @@ fn server_list_item(
         .items_center()
         .gap_2()
         .rounded(radius::CONTROL)
-        .px_3()
+        .pl_3()
+        .pr(px(6.0))
         .text_sm()
         .text_color(theme.foreground)
         .when(active, |this| {
@@ -344,33 +356,7 @@ fn server_list_item(
                 .truncate()
                 .child(server.title.clone()),
         )
-        .when(loading, |this| {
-            let id = server.id.clone();
-            this.child(
-                div()
-                    .id("sidebar-server-loading")
-                    .debug_selector(move || format!("sidebar-server-loading-{id}"))
-                    .aria_label(crate::i18n::tr("正在连接服务器", cx))
-                    .flex()
-                    .flex_none()
-                    .size(px(16.0))
-                    .child(
-                        svg()
-                            .path("icons/loader.svg")
-                            .size_full()
-                            .text_color(theme.muted_foreground)
-                            .with_animation(
-                                SharedString::from(format!("sidebar-server-loader-{}", server.id)),
-                                Animation::new(Duration::from_millis(1800)).repeat(),
-                                |icon, delta| {
-                                    icon.with_transformation(Transformation::rotate(percentage(
-                                        delta,
-                                    )))
-                                },
-                            ),
-                    ),
-            )
-        })
+        .child(server_row_actions(row, on_intent.clone(), cx))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click({
             let on_intent = on_intent.clone();
@@ -383,7 +369,7 @@ fn server_list_item(
         .when(can_reorder, |this| {
             this.on_drag(drag, move |drag, _, window, cx| {
                 on_intent(
-                    SidebarViewIntent::BeginReorder(drag.server_id.clone()),
+                    SidebarViewIntent::BeginReorder(drag.server.id.clone()),
                     window,
                     cx,
                 );
@@ -394,6 +380,117 @@ fn server_list_item(
             })
         })
         .into_any_element()
+}
+
+fn server_row_actions(
+    row: SidebarRow<'_>,
+    on_intent: SidebarListener,
+    cx: &App,
+) -> impl IntoElement {
+    let slot = div()
+        .relative()
+        .flex()
+        .flex_none()
+        .size(px(24.0))
+        .items_center()
+        .justify_center();
+    if row.loading {
+        return slot.child(server_loading_indicator(&row.server.id, cx));
+    }
+
+    slot.when(row.server.auto_start, |this| {
+        this.child(
+            div()
+                .group_hover("sidebar-server", |style| style.invisible())
+                .child(
+                    auto_start_badge(cx)
+                        .debug_selector(|| format!("sidebar-server-auto-start-{}", row.server.id)),
+                ),
+        )
+    })
+    .child(server_more_button(row, on_intent, cx))
+}
+
+fn server_loading_indicator(server_id: &str, cx: &App) -> impl IntoElement {
+    div()
+        .id("sidebar-server-loading")
+        .debug_selector(|| format!("sidebar-server-loading-{server_id}"))
+        .aria_label(crate::i18n::tr("正在连接服务器", cx))
+        .flex()
+        .size(px(16.0))
+        .child(
+            svg()
+                .path("icons/loader.svg")
+                .size_full()
+                .text_color(theme::get(cx).muted_foreground)
+                .with_animation(
+                    SharedString::from(format!("sidebar-server-loader-{server_id}")),
+                    Animation::new(Duration::from_millis(1800)).repeat(),
+                    |icon, delta| {
+                        icon.with_transformation(Transformation::rotate(percentage(delta)))
+                    },
+                ),
+        )
+}
+
+fn server_more_button(
+    row: SidebarRow<'_>,
+    on_intent: SidebarListener,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = theme::get(cx);
+    let server_id = row.server.id.clone();
+    let menu_position = Rc::new(Cell::new(None));
+    let button_position = menu_position.clone();
+    let button = div()
+        .id("sidebar-server-more")
+        .debug_selector(|| format!("sidebar-server-more-{server_id}"))
+        .role(gpui::Role::Button)
+        .aria_label(crate::i18n::tr("更多", cx))
+        .cursor_pointer()
+        .flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .rounded(radius::CONTROL)
+        .hover(move |style| style.bg(theme.foreground.opacity(0.08)))
+        .child(
+            svg()
+                .path("icons/ellipsis.svg")
+                .size(px(18.0))
+                .text_color(if row.active {
+                    theme.accent_text
+                } else {
+                    theme.foreground
+                })
+                .with_transformation(Transformation::rotate(percentage(0.25))),
+        )
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            if !cx.has_active_drag()
+                && let Some(position) = menu_position.get()
+            {
+                on_intent(
+                    SidebarViewIntent::OpenMenu {
+                        server_id: server_id.clone(),
+                        position,
+                    },
+                    window,
+                    cx,
+                );
+            }
+        });
+
+    div()
+        .absolute()
+        .inset_0()
+        .invisible()
+        .group_hover("sidebar-server", |style| style.visible())
+        .on_children_prepainted(move |bounds, _, _| {
+            button_position.set(bounds.first().map(|button| button.bottom_right()));
+        })
+        .child(button)
 }
 
 fn add_server_item(on_intent: SidebarListener, cx: &App) -> impl IntoElement {
@@ -562,7 +659,10 @@ mod tests {
                 })
                 .collect::<Vec<CachedServer>>();
             // Missing user IDs prevent background effects from starting.
-            HomePage::new(servers[0].clone(), servers.iter().map(crate::server::SidebarServer::from).collect(), EmbyClient::new("test".into()).unwrap(), cx)
+            let rows = servers.iter()
+                .map(|server| crate::server::SidebarServer::new(server, server.id == "server-0"))
+                .collect();
+            HomePage::new(servers[0].clone(), rows, EmbyClient::new("test".into()).unwrap(), cx)
         });
         for height in [900.0, 500.0, 720.0] {
             cx.simulate_resize(size(px(1100.0), px(height)));
@@ -576,6 +676,20 @@ mod tests {
             assert_eq!(second.top() - first.bottom(), px(4.0));
             assert!(first.left() >= list.left());
             assert!(first.right() <= list.right());
+            if list.contains(&first.center()) {
+                let badge = cx
+                    .debug_bounds("sidebar-server-auto-start-server-0")
+                    .unwrap();
+                cx.simulate_mouse_move(first.center(), None, Modifiers::default());
+                cx.run_until_parked();
+                let more = cx.debug_bounds("sidebar-server-more-server-0").unwrap();
+                assert!(
+                    cx.debug_bounds("sidebar-server-auto-start-server-0")
+                        .is_none()
+                );
+                assert_eq!(more.center(), badge.center());
+                assert!(more.right() <= first.right());
+            }
             assert!(list.bottom() < user.top());
             assert_eq!(add.top() - list.bottom(), px(4.0));
             assert_eq!(add.size.height, px(36.0));

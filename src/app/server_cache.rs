@@ -4,7 +4,7 @@ use gpui::{Context, Entity, Window};
 
 use crate::{server::CachedServer, server::view::form::AddServerDialogState};
 
-use super::{Page, TinyApp};
+use super::{Page, TinyApp, shell::AppRoute};
 
 impl TinyApp {
     pub(super) fn toggle_server_auto_start(
@@ -14,7 +14,7 @@ impl TinyApp {
         cx: &mut Context<Self>,
     ) {
         self.dismiss_server_menu(window, cx);
-        if !matches!(self.shell.page(), Page::Servers)
+        if !matches!(self.shell.page(), Page::Servers | Page::Home(_))
             || self.add_server_dialog.is_some()
             || self.server_icon_picker.is_some()
         {
@@ -27,6 +27,7 @@ impl TinyApp {
         ) {
             return;
         }
+        self.sync_home_servers(cx);
         self.schedule_cache_save("保存自动启动设置失败", cx);
         cx.notify();
     }
@@ -71,13 +72,28 @@ impl TinyApp {
         });
     }
 
+    fn sync_home_after_server_change(&mut self, changed_id: &str, cx: &mut Context<Self>) {
+        // Editing can also merge a duplicate and remove the server backing Home.
+        if let AppRoute::Home(workspace) = self.shell.route()
+            && (workspace.local_server_id == changed_id
+                || self
+                    .server_feature
+                    .server(&workspace.local_server_id)
+                    .is_none())
+        {
+            self.show_servers_page_from_home(cx);
+        } else {
+            self.sync_home_servers(cx);
+        }
+    }
+
     pub(super) fn delete_server(
         &mut self,
         server: &CachedServer,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.clear_server_menu();
+        self.dismiss_server_menu(window, cx);
         let Some(change) = self.server_feature.proposed_delete(&server.id) else {
             cx.notify();
             return;
@@ -91,6 +107,7 @@ impl TinyApp {
             Ok(()) => {
                 self.retain_item_count_state();
                 self.clear_app_notifications();
+                self.sync_home_after_server_change(&server.id, cx);
             }
             Err(error) => self.push_app_error_notification(format!("删除服务器失败：{error}"), cx),
         }
@@ -113,15 +130,14 @@ impl TinyApp {
             self.save_server(server, editing)
         });
         match result {
-            Ok(_) => {
+            Ok(id) => {
                 self.retain_item_count_state();
                 self.clear_app_notifications();
                 self.clear_server_notifications();
                 self.add_server_dialog = None;
                 self.cancel_server_selection(cx);
                 if editing {
-                    self.server_feature.enter_workspace(None);
-                    self.shell.show_servers();
+                    self.sync_home_after_server_change(&id, cx);
                 } else {
                     self.sync_home_servers(cx);
                 }

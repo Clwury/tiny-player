@@ -1,9 +1,25 @@
 use gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, Styled, StyledImage, Window, div, img, px,
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+    Styled, StyledImage, Window, div, img, px, svg,
 };
 use uuid::Uuid;
 
 use crate::images::server_icon_assets::{IconPreviewAsset, ServerIconAsset};
+
+pub(crate) fn auto_start_badge(cx: &App) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id("server-auto-start")
+        .aria_label(crate::i18n::tr("自动启动", cx))
+        .flex()
+        .flex_none()
+        .size(px(16.0))
+        .child(
+            svg()
+                .path("icons/zap.svg")
+                .size_full()
+                .text_color(crate::theme::get(cx).accent),
+        )
+}
 
 pub(crate) fn server_icon(url: Option<&str>, size: f32) -> AnyElement {
     let Some(url) = url else {
@@ -29,8 +45,6 @@ pub(crate) fn icon_preview(session: Uuid, url: &str, size: f32) -> AnyElement {
 }
 
 fn default_icon(size: f32) -> AnyElement {
-    use gpui::ParentElement as _;
-
     div()
         .debug_selector(|| "server-icon-default".into())
         .size(px(size))
