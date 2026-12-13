@@ -109,10 +109,11 @@ fn run_video_deadline_service(
             queue.wait_for_change(VIDEO_DEADLINE_IDLE_WAIT);
             continue;
         }
+        let generation = queue.presentation_generation();
         let deadline_session_id = queue.presentation_session_id();
         let active_vo_session_id = vo_queue.presentation_identity().0;
         if deadline_session_id != active_vo_session_id {
-            if queue.suspend_for_session_mismatch(deadline_session_id) {
+            if queue.suspend_for_session_mismatch(deadline_session_id, &vo_queue) {
                 tracing::error!(
                     deadline_session_id = ?deadline_session_id,
                     active_vo_session_id = ?active_vo_session_id,
@@ -135,11 +136,10 @@ fn run_video_deadline_service(
         let force_latest_due =
             video_minimum_frame_rate_force_due(last_actual_presentation_at, Instant::now());
         let (pending, dropped_frames, forced_for_minimum_frame_rate) =
-            queue.pop_audio_clocked_frame(played_until_nsecs, force_latest_due);
+            queue.pop_audio_clocked_frame(generation, played_until_nsecs, force_latest_due);
         if dropped_frames > 0 {
-            let session_id = queue.presentation_session_id();
             tracing::debug!(
-                session_id = ?session_id,
+                session_id = ?deadline_session_id,
                 dropped_video_frames = dropped_frames,
                 scheduler_dropped_video_frames = queue.scheduler_dropped_video_frames(),
                 played_until_nsecs,
@@ -164,9 +164,8 @@ fn run_video_deadline_service(
             if admitted == Some(true) {
                 last_actual_presentation_at = Some(Instant::now());
                 if forced_for_minimum_frame_rate {
-                    let session_id = queue.presentation_session_id();
                     tracing::debug!(
-                        session_id = ?session_id,
+                        session_id = ?deadline_session_id,
                         played_until_nsecs,
                         minimum_present_interval_ms =
                             VIDEO_MINIMUM_PRESENT_INTERVAL.as_millis(),

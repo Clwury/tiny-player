@@ -266,8 +266,8 @@ fn service_output_queues_after_decoder_input_backpressure_or_wait(
 fn service_output_queues_after_demux_would_block_or_wait(
     mut context: OutputQueueServiceContext<'_>,
 ) -> std::result::Result<OutputQueueServiceResult, String> {
-    observe_output_queue_stall(&mut context, "demux_would_block");
     let planned_wait = if service_output_queues_after_demux_would_block(&mut context)? {
+        observe_output_queue_stall(&mut context, "demux_would_block");
         Duration::ZERO
     } else {
         wait_after_output_queue_stall(&mut context, "demux_would_block_wait")

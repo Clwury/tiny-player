@@ -22,7 +22,7 @@ use super::{
     HTTP_CACHE_SIDE_DOWNLOAD_WORKERS, HTTP_CACHE_SMALL_RANGE_REQUEST_BYTES,
     HTTP_CACHE_STARTUP_FIRST_BYTE_TIMEOUT, HTTP_CACHE_WAIT_INTERVAL, HttpCacheConfig,
     HttpCacheRangeKind, HttpReadWaitLogDecision, HttpRingCache, HttpRingCacheShared,
-    HttpRingCacheState, PendingHttpDiskCacheWrite, PreparedByteAppend,
+    HttpRingCacheState, PendingHttpDiskCacheWrite, PlaybackRange, PreparedByteAppend,
     RetainedPlaybackSpliceSource, SideDownloadRequest, http_ring_cache_download_loop,
     http_ring_cache_side_download_loop, playback_cache_state_from_http_status,
     reqwest_header_pairs,
@@ -441,7 +441,10 @@ impl HttpRingCache {
             }
 
             let now = Instant::now();
-            if startup_first_byte_wait_timed_out(offset, total, read_started_at, now) {
+            // A seek back to byte zero has its own downloader retry budget.
+            if (guard.metadata_probe_active || guard.request_generation == 0)
+                && startup_first_byte_wait_timed_out(offset, total, read_started_at, now)
+            {
                 tracing::warn!(
                     offset,
                     current_offset,
@@ -484,6 +487,8 @@ impl HttpRingCache {
                     cached_bytes = guard.cached_bytes(),
                     content_len = ?guard.content_len,
                     active_range_kind = ?guard.active_range_kind,
+                    request_generation = guard.request_generation,
+                    response_active = guard.continuous_request_active,
                     active_forward_bytes = guard.active_forward_bytes(),
                     active_forward_est_seconds = ?guard.active_forward_est_seconds(guard.raw_input_rate()),
                     range_request_bytes_effective = guard.range_request_bytes_effective(),
@@ -912,6 +917,7 @@ impl HttpRingCacheShared {
         Some(request.offset)
     }
 
+    #[cfg(test)]
     pub(in crate::backend::ffmpeg::avio) fn download_generation(&self) -> u64 {
         self.state
             .lock()
@@ -930,10 +936,35 @@ impl HttpRingCacheShared {
         }
     }
 
-    pub(in crate::backend::ffmpeg::avio) fn begin_download_at(&self, offset: u64) -> Option<u64> {
+    pub(in crate::backend::ffmpeg::avio) fn begin_download_at(
+        &self,
+        offset: u64,
+    ) -> Option<PlaybackRange> {
         let guard = self.state.lock().expect("HTTP stream cache poisoned");
-        (offset == guard.next_offset && guard.restart_request.is_none())
-            .then_some(guard.request_generation)
+        if offset != guard.next_offset || guard.restart_request.is_some() {
+            return None;
+        }
+        // Capture the cursor and generation together. A retained prefix or a
+        // partial response advances next_offset and ends the first-byte wait.
+        let fresh = guard.active_range_kind == HttpCacheRangeKind::Playback
+            && offset == guard.base_offset
+            && offset == guard.active_request_start_offset;
+        let configured = guard.range_request_bytes_effective();
+        Some(PlaybackRange {
+            offset,
+            generation: guard.request_generation,
+            content_len: guard.content_len,
+            continuous: guard.config.continuous_playback_requests,
+            request_bytes: if fresh {
+                configured.min(HTTP_CACHE_SMALL_RANGE_REQUEST_BYTES)
+            } else {
+                configured
+            },
+            seek_start: fresh
+                && guard.request_generation != 0
+                && !guard.metadata_probe_active
+                && !guard.cached_range_contains(offset),
+        })
     }
 
     pub(in crate::backend::ffmpeg::avio) fn download_offset(&self) -> u64 {
@@ -958,11 +989,22 @@ impl HttpRingCacheShared {
             || side.is_some_and(|request| !guard.side_download_active.contains(&request))
     }
 
-    pub(in crate::backend::ffmpeg::avio) fn set_error_at(&self, offset: u64, error: String) {
-        tracing::warn!(offset, %error, "HTTP video stream cache range failed");
+    pub(in crate::backend::ffmpeg::avio) fn set_error_at(
+        &self,
+        generation: Option<u64>,
+        offset: u64,
+        error: String,
+    ) -> bool {
         let mut guard = self.state.lock().expect("HTTP stream cache poisoned");
+        if generation
+            .is_some_and(|id| guard.request_generation != id || guard.restart_request.is_some())
+        {
+            return false;
+        }
+        tracing::warn!(offset, ?generation, %error, "HTTP video stream cache range failed");
         guard.set_read_error(offset, error);
         self.notify_ready();
+        true
     }
 
     pub(in crate::backend::ffmpeg::avio) fn reader_offset_now(&self) -> u64 {
@@ -1174,35 +1216,11 @@ impl HttpRingCacheShared {
             .chunk_size
     }
 
-    pub(in crate::backend::ffmpeg::avio) fn continuous_playback_requests(&self) -> bool {
-        self.state
-            .lock()
-            .expect("HTTP stream cache poisoned")
-            .config
-            .continuous_playback_requests
-    }
-
     pub(in crate::backend::ffmpeg::avio) fn has_cached_byte_at(&self, offset: u64) -> bool {
         self.state
             .lock()
             .expect("HTTP stream cache poisoned")
             .cached_range_contains(offset)
-    }
-
-    pub(in crate::backend::ffmpeg::avio) fn playback_range_request_bytes(
-        &self,
-        offset: u64,
-    ) -> u64 {
-        let guard = self.state.lock().expect("HTTP stream cache poisoned");
-        let configured = guard.range_request_bytes_effective();
-        if guard.active_range_kind == HttpCacheRangeKind::Playback
-            && offset == guard.base_offset
-            && guard.base_offset == guard.next_offset
-            && guard.active_request_start_offset == guard.base_offset
-        {
-            return configured.min(HTTP_CACHE_SMALL_RANGE_REQUEST_BYTES.max(1));
-        }
-        configured
     }
 
     fn finish_retained_playback_splice_without_state_lock<'a>(

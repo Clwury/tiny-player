@@ -6,7 +6,10 @@ use std::{
 use crate::render_host::{DecodedFrame, FramePixels, RawVideoFormat, RawVideoPlanes};
 use crate::{BackendControl, BackendLoadRequest, HardwareDecodeMode, PlaybackSeekableCacheMode};
 
-use super::super::{FormatContext, seconds_to_nsecs};
+use super::super::{
+    FormatContext, HTTP_CACHE_SEEK_FIRST_BYTE_TIMEOUT, HTTP_CACHE_SMALL_RANGE_REQUEST_BYTES,
+    seconds_to_nsecs,
+};
 use super::*;
 
 fn video_bytes(width: usize, height: usize) -> Vec<u8> {
@@ -113,9 +116,18 @@ fn assert_remains_paused(backend: &mut FfmpegBackend, position_seconds: f64) {
 
 #[track_caller]
 fn accept_video_range(listener: &TcpListener, len: usize) -> (TcpStream, usize) {
-    let timeout = Duration::from_secs(3);
+    let (mut stream, offset, _) = read_video_range(listener, Duration::from_secs(3));
+    send_range_headers(&mut stream, offset, len, len);
+    (stream, offset)
+}
+
+#[track_caller]
+fn read_video_range(
+    listener: &TcpListener,
+    timeout: Duration,
+) -> (TcpStream, usize, Option<usize>) {
     let deadline = Instant::now() + timeout;
-    let mut stream = loop {
+    let stream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -131,7 +143,7 @@ fn accept_video_range(listener: &TcpListener, len: usize) -> (TcpStream, usize) 
     stream.set_nonblocking(false).unwrap();
     stream.set_read_timeout(Some(timeout)).unwrap();
     stream.set_write_timeout(Some(timeout)).unwrap();
-    let mut offset = None;
+    let mut offsets = None;
     let mut has_header = false;
     for line in BufReader::new(&stream).lines() {
         let line = line.unwrap();
@@ -139,30 +151,30 @@ fn accept_video_range(listener: &TcpListener, len: usize) -> (TcpStream, usize) 
             break;
         }
         if let Some(range) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
-            offset = Some(range.split_once('-').unwrap().0.parse::<usize>().unwrap());
+            let (start, end) = range.split_once('-').unwrap();
+            offsets = Some((start.parse().unwrap(), end.parse().ok()));
         }
         has_header |= line.eq_ignore_ascii_case("x-seek-test: fixture");
     }
     assert!(has_header, "all replacement requests must preserve headers");
-    let offset = offset.expect("playback requests a byte range");
+    let (offset, end) = offsets.expect("playback requests a byte range");
+    (stream, offset, end)
+}
+
+fn send_range_headers(stream: &mut TcpStream, offset: usize, end: usize, len: usize) {
     write!(
         stream,
         "HTTP/1.1 206 Partial Content\r\n\
          Content-Length: {}\r\n\
          Content-Range: bytes {offset}-{}/{len}\r\n\
          Connection: close\r\n\r\n",
-        len - offset,
-        len - 1,
+        end - offset,
+        end - 1,
     )
     .unwrap();
-    (stream, offset)
 }
 
-fn seek_past_stalled_http_response(
-    first_target: f64,
-    mode: PlaybackCacheMode,
-    seek_mode: PlaybackSeekMode,
-) -> (usize, usize) {
+fn open_http_video(mode: PlaybackCacheMode) -> (FfmpegBackend, TcpListener, Vec<u8>, usize) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let video = video_bytes(320, 180);
@@ -190,7 +202,15 @@ fn seek_past_stalled_http_response(
     let (mut playback, start) = accept_video_range(&listener, video.len());
     playback.write_all(&video[start..]).unwrap();
     wait_for_frame(&mut backend, 4.5);
+    (backend, listener, video, start)
+}
 
+fn seek_past_stalled_http_response(
+    first_target: f64,
+    mode: PlaybackCacheMode,
+    seek_mode: PlaybackSeekMode,
+) -> (usize, usize) {
+    let (mut backend, listener, video, start) = open_http_video(mode);
     let seek = |backend: &mut FfmpegBackend, position_seconds| {
         backend
             .command(crate::BackendCommand::Seek {
@@ -210,6 +230,65 @@ fn seek_past_stalled_http_response(
     drop(stalled);
     backend.stop().unwrap();
     (first, second)
+}
+
+#[test]
+fn final_fast_seek_recovers_when_headers_stall_and_the_retry_body_is_slow() {
+    recover_last_seek(false);
+}
+
+#[test]
+fn final_fast_seek_shares_one_timeout_between_headers_and_first_body_bytes() {
+    recover_last_seek(true);
+}
+
+fn recover_last_seek(send_headers: bool) {
+    let (mut backend, listener, video, _) = open_http_video(PlaybackCacheMode::Enabled);
+    let len = video.len();
+    let mut stalled = Vec::new();
+    for target in [3.5, 3.0] {
+        backend
+            .seek_to_with_mode(target, PlaybackSeekMode::Fast)
+            .unwrap();
+        stalled.push(accept_video_range(&listener, len).0);
+    }
+    backend
+        .seek_to_with_mode(2.0, PlaybackSeekMode::Fast)
+        .unwrap();
+    let session = backend.current_session_id;
+    let (mut last, offset, end) = read_video_range(&listener, Duration::from_secs(3));
+    assert_eq!(end, Some(len - 1));
+    let started = Instant::now();
+    if send_headers {
+        // Leave only part of the budget for a 206 body that never arrives.
+        thread::sleep(Duration::from_secs(3));
+        send_range_headers(&mut last, offset, len, len);
+    }
+
+    let remaining = Duration::from_secs(7)
+        .checked_sub(started.elapsed())
+        .expect("timed out before retry");
+    let (mut retry, start, end) = read_video_range(&listener, remaining);
+    assert!(started.elapsed() >= Duration::from_secs(4));
+    let resume = offset + HTTP_CACHE_SMALL_RANGE_REQUEST_BYTES as usize;
+    assert_eq!((start, end), (offset, Some(resume - 1)));
+    send_range_headers(&mut retry, start, resume, len);
+    if !send_headers {
+        // A single body byte ends the seek deadline even on a bounded retry.
+        // The remainder must still use the steady-state network read timeout.
+        retry.write_all(&video[start..start + 1]).unwrap();
+        thread::sleep(HTTP_CACHE_SEEK_FIRST_BYTE_TIMEOUT + Duration::from_millis(250));
+        retry.write_all(&video[start + 1..resume]).unwrap();
+    } else {
+        retry.write_all(&video[start..resume]).unwrap();
+    }
+    let (mut continuation, start, end) = read_video_range(&listener, Duration::from_secs(3));
+    assert_eq!((start, end), (resume, Some(len - 1)));
+    send_range_headers(&mut continuation, start, len, len);
+    continuation.write_all(&video[start..]).unwrap();
+    assert_target_frame(&wait_for_frame(&mut backend, 2.0), 2.0);
+    assert_eq!(backend.current_session_id, session);
+    backend.stop().unwrap();
 }
 
 #[test]

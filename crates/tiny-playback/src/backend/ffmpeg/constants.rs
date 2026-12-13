@@ -101,6 +101,9 @@ pub(super) const HTTP_CACHE_MAX_READ_CHUNK_BYTES: usize = 128 * 1024;
 pub(super) const HTTP_CACHE_PARTIAL_READ_MIN_BYTES: usize = 64 * 1024;
 pub(super) const HTTP_CACHE_CONTENT_LEN_WAIT: Duration = Duration::from_secs(1);
 pub(super) const HTTP_CACHE_STARTUP_FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(5);
+// A fresh playback range has no usable input until both headers and body
+// arrive. Recover it independently of steady-state network read timeouts.
+pub(super) const HTTP_CACHE_SEEK_FIRST_BYTE_TIMEOUT: Duration = Duration::from_secs(5);
 // Match mpv's default network timeout while keeping it scoped to an
 // individual blocking read. Active playback responses are intentionally
 // continuous, so a whole-response deadline would turn normal long playback

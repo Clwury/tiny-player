@@ -39,7 +39,7 @@ pub(in crate::backend::ffmpeg::avio::cache) use events::{
     http_stream_cache_status_changed, playback_cache_state_from_http_status,
 };
 pub(super) use model::{
-    CacheAppendPermit, CacheAppendResult, CacheRetryPermit, HttpRingCacheShared,
+    CacheAppendPermit, CacheAppendResult, CacheRetryPermit, HttpRingCacheShared, PlaybackRange,
     SideDownloadRequest,
 };
 pub(in crate::backend::ffmpeg) use model::{

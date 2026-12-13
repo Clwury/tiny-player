@@ -9,7 +9,7 @@ use std::{
 
 use ffmpeg_sys_next as ffi;
 
-use crate::render_host::PlaybackSessionId;
+use crate::render_host::{PlaybackSessionId, VideoOutputQueue};
 
 use super::super::{
     queued_video_duration, queued_video_limit_duration, queued_video_limit_frames,
@@ -402,6 +402,12 @@ impl ScheduledVideoQueue {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.shared.advance_presentation_generation();
         if let Some(session_id) = session_id {
+            // The VO switches sessions after the scheduler resets. Revoke
+            // presentation under the admission gate before publishing a new
+            // identity. Playing will reactivate it once the VO is ready.
+            self.shared
+                .deadline_service_active
+                .store(false, Ordering::Release);
             self.shared
                 .presentation_session_id
                 .store(session_id.0, Ordering::Release);
@@ -897,6 +903,10 @@ impl ScheduledVideoQueue {
 }
 
 impl ScheduledVideoDeadlineQueue {
+    pub(in crate::backend::ffmpeg) fn presentation_generation(&self) -> u64 {
+        self.shared.presentation_generation.load(Ordering::Acquire)
+    }
+
     pub(in crate::backend::ffmpeg) fn presentation_session_id(&self) -> PlaybackSessionId {
         PlaybackSessionId(self.shared.presentation_session_id.load(Ordering::Acquire))
     }
@@ -908,6 +918,7 @@ impl ScheduledVideoDeadlineQueue {
     pub(in crate::backend::ffmpeg) fn suspend_for_session_mismatch(
         &self,
         observed_session_id: PlaybackSessionId,
+        vo_queue: &VideoOutputQueue,
     ) -> bool {
         let _admission = self
             .shared
@@ -915,18 +926,19 @@ impl ScheduledVideoDeadlineQueue {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let current_session_id = self.presentation_session_id();
-        if current_session_id != observed_session_id {
+        // The service may have sampled the old VO just before a rebind.
+        if current_session_id != observed_session_id
+            || !self.active()
+            || vo_queue.presentation_identity().0 == current_session_id
+        {
             return false;
         }
-        let was_active = self
-            .shared
+        self.shared
             .deadline_service_active
-            .swap(false, Ordering::AcqRel);
-        if was_active {
-            self.shared.advance_presentation_generation();
-            self.shared.changed.notify_all();
-        }
-        was_active
+            .store(false, Ordering::Release);
+        self.shared.advance_presentation_generation();
+        self.shared.changed.notify_all();
+        true
     }
 
     pub(in crate::backend::ffmpeg) fn wait_for_change(&self, timeout: Duration) {
@@ -952,6 +964,7 @@ impl ScheduledVideoDeadlineQueue {
 
     pub(in crate::backend::ffmpeg) fn pop_audio_clocked_frame(
         &self,
+        generation: u64,
         played_until_nsecs: u64,
         force_latest_due: bool,
     ) -> (Option<DeadlineVideoFrame>, usize, bool) {
@@ -960,12 +973,12 @@ impl ScheduledVideoDeadlineQueue {
             .admission_gate
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !self.active() {
+        // A seek can finish while the deadline worker reads the audio clock.
+        // Never drop new frames against a clock sampled before that seek.
+        if !self.active() || generation != self.presentation_generation() {
             return (None, 0, false);
         }
-        let generation = self.shared.presentation_generation.load(Ordering::Acquire);
-        let session_id =
-            PlaybackSessionId(self.shared.presentation_session_id.load(Ordering::Acquire));
+        let session_id = self.presentation_session_id();
         let result = pop_audio_clocked_video_frame_with_options(
             &mut self.shared.frames(),
             played_until_nsecs,
@@ -1000,8 +1013,8 @@ impl ScheduledVideoDeadlineQueue {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !self.active()
-            || pending.generation != self.shared.presentation_generation.load(Ordering::Acquire)
-            || pending.session_id.0 != self.shared.presentation_session_id.load(Ordering::Acquire)
+            || pending.generation != self.presentation_generation()
+            || pending.session_id != self.presentation_session_id()
         {
             return None;
         }
@@ -1508,7 +1521,11 @@ mod tests {
         let deadline = queue.attach_deadline_service();
         queue.set_deadline_service_active(true);
         queue.push_queued(queued_video_frame(1_000_000_000, 40_000_000));
-        let (pending, _, _) = deadline.pop_audio_clocked_frame(1_000_000_000, false);
+        let (pending, _, _) = deadline.pop_audio_clocked_frame(
+            deadline.presentation_generation(),
+            1_000_000_000,
+            false,
+        );
         let pending = pending.expect("deadline service pops due frame");
 
         queue.set_deadline_service_active(false);
@@ -1527,12 +1544,19 @@ mod tests {
         let deadline = queue.attach_deadline_service();
         queue.set_deadline_service_active(true);
         queue.push_queued(queued_video_frame(1_000_000_000, 40_000_000));
-        let (stale, _, _) = deadline.pop_audio_clocked_frame(1_000_000_000, false);
+        let old_generation = deadline.presentation_generation();
+        let (stale, _, _) = deadline.pop_audio_clocked_frame(old_generation, 1_000_000_000, false);
         let stale = stale.expect("deadline service pops the pre-seek frame");
 
-        queue.set_deadline_service_active(false);
+        let vo = VideoOutputQueue::default();
+        vo.begin_session(first_session);
         queue.clear_and_bind_presentation_session(seek_session);
+        assert!(!deadline.active());
+        assert!(!deadline.suspend_for_session_mismatch(seek_session, &vo));
+        vo.begin_session(seek_session);
         queue.set_deadline_service_active(true);
+        assert!(!deadline.suspend_for_session_mismatch(seek_session, &vo));
+        assert!(deadline.active());
 
         assert_eq!(
             deadline.admit_if_current(stale, |_, session_id| session_id),
@@ -1541,7 +1565,16 @@ mod tests {
         );
 
         queue.push_queued(queued_video_frame(2_000_000_000, 40_000_000));
-        let (current, _, _) = deadline.pop_audio_clocked_frame(2_000_000_000, false);
+        let (stale, dropped, _) =
+            deadline.pop_audio_clocked_frame(old_generation, 8_000_000_000, false);
+        assert!(stale.is_none());
+        assert_eq!(dropped, 0);
+        assert_eq!(queue.len(), 1);
+        let (current, _, _) = deadline.pop_audio_clocked_frame(
+            deadline.presentation_generation(),
+            2_000_000_000,
+            false,
+        );
         let current = current.expect("deadline service pops the post-seek frame");
         assert_eq!(
             deadline.admit_if_current(current, |_, session_id| session_id),
@@ -1559,10 +1592,11 @@ mod tests {
         queue.set_deadline_service_active(true);
         queue.push_queued(queued_video_frame(1_000_000_000, 40_000_000));
 
-        assert!(deadline.suspend_for_session_mismatch(session_id));
+        let vo = VideoOutputQueue::default();
+        assert!(deadline.suspend_for_session_mismatch(session_id, &vo));
         assert!(!queue.deadline_service_owns_presentation());
         assert_eq!(queue.len(), 1);
-        assert!(!deadline.suspend_for_session_mismatch(session_id));
+        assert!(!deadline.suspend_for_session_mismatch(session_id, &vo));
         deadline.detach();
     }
 }

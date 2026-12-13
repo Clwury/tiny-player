@@ -1,12 +1,38 @@
-use std::{future::Future, pin::pin, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    pin::pin,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use reqwest::{RequestBuilder, Response};
 use tokio::runtime::Runtime;
 
 use super::{
-    HTTP_CACHE_NETWORK_READ_TIMEOUT, HttpDownloadError, HttpRingCacheShared, SideDownloadRequest,
-    http_cache_request_should_retry,
+    HTTP_CACHE_NETWORK_READ_TIMEOUT, HttpDownloadError, HttpFailure, HttpRingCacheShared,
+    SideDownloadRequest, http_cache_request_should_retry,
 };
+
+// Only time spent waiting for network I/O consumes this budget. In
+// particular, waiting for room in a paused cache must not force a retry.
+struct FirstByte {
+    started_at: Instant,
+    remaining: Option<Duration>,
+}
+
+impl FirstByte {
+    fn charge(&mut self, elapsed: Duration) {
+        if let Some(remaining) = &mut self.remaining {
+            *remaining = remaining.saturating_sub(elapsed);
+        }
+    }
+}
+
+struct NetworkWait {
+    phase: &'static str,
+    seek_budget: Option<Duration>,
+    status: Option<u16>,
+}
 
 /// Keep the demux/cache workers synchronous, but poll network I/O with a
 /// cancellable future. Dropping the future/response closes an obsolete request;
@@ -43,13 +69,39 @@ impl HttpClient {
         side: Option<SideDownloadRequest>,
         offset: u64,
         generation: u64,
+        first_byte_timeout: Option<Duration>,
     ) -> Result<HttpResponse<'_>, HttpDownloadError> {
+        let mut first_byte = FirstByte {
+            started_at: Instant::now(),
+            remaining: first_byte_timeout,
+        };
         let future = {
             // reqwest constructs a timer eagerly for request-level timeouts.
             let _entered = self.runtime.enter();
             request.send()
         };
-        let response = self.run(&shared, generation, side, offset, future)?;
+        let response = self.run(
+            &shared,
+            generation,
+            side,
+            offset,
+            NetworkWait {
+                phase: "headers",
+                seek_budget: first_byte.remaining,
+                status: None,
+            },
+            future,
+        )?;
+        let headers_elapsed = first_byte.started_at.elapsed();
+        first_byte.charge(headers_elapsed);
+        tracing::debug!(
+            offset,
+            generation,
+            side_request = side.is_some(),
+            status = response.status().as_u16(),
+            headers_ms = headers_elapsed.as_secs_f64() * 1000.0,
+            "received HTTP video cache response headers"
+        );
         if side.is_none() {
             shared.set_download_active(generation, true);
         }
@@ -59,6 +111,7 @@ impl HttpClient {
             shared,
             generation,
             side,
+            first_byte: Some(first_byte),
             pending: Vec::new(),
             pending_pos: 0,
         })
@@ -70,17 +123,37 @@ impl HttpClient {
         generation: u64,
         side: Option<SideDownloadRequest>,
         offset: u64,
+        wait: NetworkWait,
         future: impl Future<Output = Result<T, reqwest::Error>>,
     ) -> Result<T, HttpDownloadError> {
         self.runtime.block_on(async {
             let mut future = pin!(future);
-            let deadline = tokio::time::Instant::now() + HTTP_CACHE_NETWORK_READ_TIMEOUT;
+            let timeout = wait.seek_budget.unwrap_or(HTTP_CACHE_NETWORK_READ_TIMEOUT);
+            let started = tokio::time::Instant::now();
+            let deadline = started + timeout;
             loop {
                 if shared.request_cancelled(generation, side) {
                     return Err(HttpDownloadError::cancelled(offset));
                 }
                 let now = tokio::time::Instant::now();
                 if now >= deadline {
+                    tracing::debug!(
+                        offset,
+                        generation,
+                        phase = wait.phase,
+                        status = ?wait.status,
+                        side_request = side.is_some(),
+                        waited_ms = now.duration_since(started).as_millis(),
+                        timeout_ms = timeout.as_millis(),
+                        "HTTP video cache network wait timed out"
+                    );
+                    if wait.seek_budget.is_some() {
+                        return Err(HttpDownloadError {
+                            offset,
+                            message: "HTTP 视频缓存跳转等待首字节超时".into(),
+                            kind: HttpFailure::SeekFirstByteTimeout,
+                        });
+                    }
                     return Err(HttpDownloadError::new(
                         offset,
                         "HTTP 视频缓存网络读取超时".into(),
@@ -102,6 +175,9 @@ impl HttpClient {
                         tracing::debug!(
                             offset,
                             generation,
+                            phase = wait.phase,
+                            status = ?wait.status,
+                            waited_ms = started.elapsed().as_millis(),
                             side_request = side.is_some(),
                             retryable,
                             error = ?error,
@@ -125,6 +201,7 @@ pub(super) struct HttpResponse<'a> {
     shared: Arc<HttpRingCacheShared>,
     generation: u64,
     side: Option<SideDownloadRequest>,
+    first_byte: Option<FirstByte>,
     pending: Vec<u8>,
     pending_pos: usize,
 }
@@ -133,6 +210,7 @@ impl HttpResponse<'_> {
     pub(super) fn generation(&self) -> u64 {
         self.generation
     }
+
     pub(super) fn read(
         &mut self,
         offset: u64,
@@ -149,14 +227,40 @@ impl HttpResponse<'_> {
             if let Some(started) = &self.client.body_read_started {
                 let _ = started.send(());
             }
+            let started_at = self.first_byte.as_ref().map(|_| Instant::now());
             let chunk = self.client.run(
                 &self.shared,
                 self.generation,
                 self.side,
                 offset,
+                NetworkWait {
+                    phase: if self.first_byte.is_some() {
+                        "first_body"
+                    } else {
+                        "body"
+                    },
+                    seek_budget: self.first_byte.as_ref().and_then(|first| first.remaining),
+                    status: Some(self.response.status().as_u16()),
+                },
                 self.response.chunk(),
             )?;
             let Some(chunk) = chunk else { return Ok(0) };
+            if chunk.is_empty() {
+                if let (Some(first), Some(start)) = (&mut self.first_byte, started_at) {
+                    first.charge(start.elapsed());
+                }
+                continue;
+            }
+            if let Some(first) = self.first_byte.take() {
+                tracing::debug!(
+                    offset,
+                    generation = self.generation,
+                    side_request = self.side.is_some(),
+                    first_byte_ms = first.started_at.elapsed().as_secs_f64() * 1000.0,
+                    bytes = chunk.len(),
+                    "received HTTP video cache first body bytes"
+                );
+            }
             self.pending.clear();
             self.pending.extend_from_slice(&chunk);
             self.pending_pos = 0;

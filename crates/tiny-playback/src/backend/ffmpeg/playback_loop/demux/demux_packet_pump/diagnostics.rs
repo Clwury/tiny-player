@@ -1,6 +1,25 @@
 use super::*;
 
 impl DemuxPacketPump {
+    // Use one sampling decision for the read, pump exit and decoder input logs.
+    pub(super) fn record_empty_read(
+        &mut self,
+        session: PlaybackSessionId,
+        empty: bool,
+        now: Instant,
+    ) {
+        self.suppress_empty_read_log = empty
+            && self
+                .last_empty_read_log
+                .is_some_and(|(last_session, last)| {
+                    session == last_session
+                        && now.saturating_duration_since(last) < EMPTY_READ_LOG_INTERVAL
+                });
+        if !self.suppress_empty_read_log {
+            self.last_empty_read_log = empty.then_some((session, now));
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn log_read_path_diagnostic(
         &self,
@@ -25,7 +44,7 @@ impl DemuxPacketPump {
                 || output_snapshot.rebuffering
                 || output_snapshot.first_video_frame_pending
                 || context.video_output_waiting_for_demux);
-        if !should_log {
+        if !should_log || self.suppress_empty_read_log {
             return;
         }
 
@@ -359,7 +378,10 @@ impl DemuxPacketPump {
                 returned_result,
                 DemuxPacketPumpResult::WouldBlock | DemuxPacketPumpResult::OutputLeadThrottled
             );
-        if !empty_startup_or_rebuffer || !terminal_would_block {
+        if !empty_startup_or_rebuffer
+            || !terminal_would_block
+            || (self.suppress_empty_read_log && !made_progress)
+        {
             return;
         }
 

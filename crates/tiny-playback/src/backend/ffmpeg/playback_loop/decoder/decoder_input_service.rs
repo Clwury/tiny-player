@@ -165,16 +165,20 @@ fn service_decoder_input_once(
         &status,
         cached_only,
     );
-    log_decoder_input_empty_output_diagnostic(
-        context,
-        service_started_at.elapsed(),
-        retry_elapsed,
-        pump_elapsed,
-        retry_status,
-        pump_result,
-        &status,
-        cached_only,
-    );
+    if !service.demux_packet_pump.suppress_empty_read_log
+        || status != DecoderInputServiceStatus::WouldBlock
+    {
+        log_decoder_input_empty_output_diagnostic(
+            context,
+            service_started_at.elapsed(),
+            retry_elapsed,
+            pump_elapsed,
+            retry_status,
+            pump_result,
+            &status,
+            cached_only,
+        );
+    }
     status
 }
 

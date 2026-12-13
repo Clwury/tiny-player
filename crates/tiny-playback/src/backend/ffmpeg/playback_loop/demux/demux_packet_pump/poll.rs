@@ -18,15 +18,14 @@ impl DemuxPacketPump {
                 .audio_stream_index
                 .is_some_and(|stream_index| demux_streams.contains(&stream_index)),
         );
-        if all_timed_streams_throttled {
-            self.last_poll_output_lead_throttled = true;
-            return DemuxReadResult::WouldBlock;
-        }
-        if demux_streams.is_empty() {
+        if all_timed_streams_throttled || demux_streams.is_empty() {
+            self.last_empty_read_log = None;
+            self.last_poll_output_lead_throttled = all_timed_streams_throttled;
             return DemuxReadResult::WouldBlock;
         }
 
-        let (mut demux_packet_snapshot, _, _) = context.demux_cache.monitor_snapshot();
+        let (mut demux_packet_snapshot, _, snapshot_unavailable) =
+            context.demux_cache.monitor_snapshot();
         let reader_head_lost_streams =
             demux_packet_snapshot.reader_head_lost_streams(&demux_streams);
         if !reader_head_lost_streams.is_empty() {
@@ -127,6 +126,18 @@ impl DemuxPacketPump {
                     .poll_packet_round_robin_with_timing(&demux_streams)
             };
         let demux_read_elapsed = demux_read_started_at.elapsed();
+        self.record_empty_read(
+            context.session_id,
+            matches!(demux_read_result, DemuxReadResult::WouldBlock)
+                && output_snapshot.first_video_frame_pending
+                && output_snapshot.queued_video_frames == 0
+                && decoder_input_waiting
+                && !force_consumer_drain
+                && !snapshot_unavailable
+                && demux_packet_snapshot.total_packets == 0
+                && !demux_cache_timing.lock_timed_out,
+            demux_read_started_at,
+        );
         self.log_read_path_diagnostic(
             &context,
             &demux_streams,
@@ -197,6 +208,7 @@ impl DemuxPacketPump {
         &mut self,
         mut context: DemuxPacketPumpAdmissionContext<'_>,
     ) -> DemuxPacketPumpResult {
+        self.suppress_empty_read_log = false;
         let started_at = Instant::now();
         let hard_deadline = started_at.checked_add(DEMUX_PACKET_PUMP_HARD_DEADLINE);
         let mut made_progress = false;

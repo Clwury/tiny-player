@@ -31,6 +31,15 @@ pub(in crate::backend::ffmpeg::avio) struct HttpRingCacheShared {
     pub(in crate::backend::ffmpeg::avio::cache) event_tx: Sender<BackendEvent>,
 }
 
+pub(in crate::backend::ffmpeg::avio) struct PlaybackRange {
+    pub(in crate::backend::ffmpeg::avio) offset: u64,
+    pub(in crate::backend::ffmpeg::avio) generation: u64,
+    pub(in crate::backend::ffmpeg::avio) content_len: Option<u64>,
+    pub(in crate::backend::ffmpeg::avio) request_bytes: u64,
+    pub(in crate::backend::ffmpeg::avio) continuous: bool,
+    pub(in crate::backend::ffmpeg::avio) seek_start: bool,
+}
+
 pub(in crate::backend::ffmpeg) struct HttpRingCacheState {
     pub(in crate::backend::ffmpeg::avio::cache) buffer: ByteRingBuffer,
     pub(in crate::backend::ffmpeg) base_offset: u64,

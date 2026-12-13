@@ -18,6 +18,7 @@ use super::{
 
 const EXPIRED_WATCHDOG_MIN_WAIT: Duration = Duration::from_millis(2);
 const MISSING_RECOVERY_REQUEST_MIN_WAIT: Duration = Duration::from_millis(2);
+const FIRST_PACKET_RECHECK_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(super) struct PlaybackPipelineWaitService {
     control: Arc<FfmpegControl>,
@@ -206,12 +207,8 @@ impl PlaybackPipelineWaitService {
         thread::yield_now();
     }
 
-    pub(super) fn observe_stall(
-        &self,
-        context: &mut PlaybackPipelineWaitContext<'_>,
-        stall_reason: &'static str,
-    ) {
-        let snapshot = PlaybackPipelineSnapshot::capture(PlaybackPipelineSnapshotContext {
+    fn snapshot(context: &PlaybackPipelineWaitContext<'_>) -> PlaybackPipelineSnapshot {
+        PlaybackPipelineSnapshot::capture(PlaybackPipelineSnapshotContext {
             demux_cache: context.demux_cache,
             video_decode_pipeline: context.video_decode_pipeline,
             video_frame_duration_nsecs: context.video_frame_duration_nsecs,
@@ -221,7 +218,15 @@ impl PlaybackPipelineWaitService {
             output_scheduler: context.output_scheduler,
             audio_output: context.audio_output,
             vo_queue: context.vo_queue,
-        });
+        })
+    }
+
+    pub(super) fn observe_stall(
+        &self,
+        context: &mut PlaybackPipelineWaitContext<'_>,
+        stall_reason: &'static str,
+    ) {
+        let snapshot = Self::snapshot(context);
         context
             .playback_telemetry
             .observe_stall(context.session_id, stall_reason, snapshot);
@@ -229,56 +234,38 @@ impl PlaybackPipelineWaitService {
 
     pub(super) fn wait_after_stall(
         &self,
-        mut context: PlaybackPipelineWaitContext<'_>,
+        context: PlaybackPipelineWaitContext<'_>,
         stall_reason: &'static str,
     ) -> Duration {
-        let wait_duration = self.wait_duration_after_stall(&context);
-        self.observe_stall_with_wait(&mut context, stall_reason, wait_duration);
-        let waited_at = Instant::now();
-        self.wait_for_stall_duration(wait_duration);
-        waited_at.elapsed()
-    }
-
-    fn observe_stall_with_wait(
-        &self,
-        context: &mut PlaybackPipelineWaitContext<'_>,
-        stall_reason: &'static str,
-        planned_wait: Duration,
-    ) {
-        let snapshot = PlaybackPipelineSnapshot::capture(PlaybackPipelineSnapshotContext {
-            demux_cache: context.demux_cache,
-            video_decode_pipeline: context.video_decode_pipeline,
-            video_frame_duration_nsecs: context.video_frame_duration_nsecs,
-            video_frame_prepare_worker: context.video_frame_prepare_worker,
-            audio_decode_pipeline: context.audio_decode_pipeline,
-            subtitle_pipeline: context.subtitle_pipeline,
-            output_scheduler: context.output_scheduler,
-            audio_output: context.audio_output,
-            vo_queue: context.vo_queue,
-        });
+        // Capture the generation before checking for work so a packet arriving
+        // while we collect the snapshot cannot be missed by the longer wait.
+        let observed_generation = self.control.wake_generation();
+        let snapshot = Self::snapshot(&context);
+        let planned_wait = self.wait_duration_after_stall(&context, &snapshot);
         context.playback_telemetry.observe_stall_with_wait(
             context.session_id,
             stall_reason,
             snapshot,
             Some(planned_wait),
         );
+        let waited_at = Instant::now();
+        self.wait_for_stall_since(observed_generation, planned_wait);
+        waited_at.elapsed()
     }
 
-    fn wait_duration_after_stall(&self, context: &PlaybackPipelineWaitContext<'_>) -> Duration {
-        let wait_duration = if let Some(audio_output) = context.audio_output {
-            if let Ok(audio_snapshot) = audio_output.snapshot() {
-                if audio_snapshot.total_pending_nsecs == 0 {
-                    SCHEDULER_POLL_INTERVAL
-                } else {
-                    context
-                        .output_scheduler
-                        .audio_clocked_video_wait_duration(audio_snapshot.played_timeline_nsecs)
-                        .map(|duration| duration.min(SCHEDULER_POLL_INTERVAL))
-                        .unwrap_or(SCHEDULER_POLL_INTERVAL)
-                }
-            } else {
-                SCHEDULER_POLL_INTERVAL
-            }
+    fn wait_duration_after_stall(
+        &self,
+        context: &PlaybackPipelineWaitContext<'_>,
+        snapshot: &PlaybackPipelineSnapshot,
+    ) -> Duration {
+        let wait_duration = if snapshot.slow_first_packet_wait() {
+            FIRST_PACKET_RECHECK_INTERVAL
+        } else if let Some(played_nsecs) = snapshot.buffered_audio_clock() {
+            context
+                .output_scheduler
+                .audio_clocked_video_wait_duration(played_nsecs)
+                .map(|duration| duration.min(SCHEDULER_POLL_INTERVAL))
+                .unwrap_or(SCHEDULER_POLL_INTERVAL)
         } else {
             SCHEDULER_POLL_INTERVAL
         };
@@ -293,16 +280,11 @@ impl PlaybackPipelineWaitService {
     }
 
     fn wait_for_stall_duration(&self, duration: Duration) {
-        if self.control.should_interrupt() {
-            thread::yield_now();
-            return;
-        }
-        let observed_generation = self.control.wake_generation();
-        if self.control.should_interrupt() {
-            thread::yield_now();
-            return;
-        }
-        if duration.is_zero() {
+        self.wait_for_stall_since(self.control.wake_generation(), duration);
+    }
+
+    fn wait_for_stall_since(&self, observed_generation: u64, duration: Duration) {
+        if self.control.should_interrupt() || duration.is_zero() {
             thread::yield_now();
         } else {
             self.control

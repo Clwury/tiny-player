@@ -27,6 +27,7 @@ const DEMUX_PACKET_CACHE_READY_FORWARD_NSECS: u64 = 2_000_000_000;
 const DEMUX_PACKET_FORCE_CONSUMER_DRAIN_RETRY_WAIT: Duration = Duration::from_millis(2);
 const DEMUX_PACKET_READER_OUTPUT_LEAD_LIMIT: Duration = Duration::from_millis(2500);
 const DEMUX_OUTPUT_LEAD_THROTTLE_SUMMARY_INTERVAL: Duration = Duration::from_secs(1);
+const EMPTY_READ_LOG_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(super) struct DemuxPacketPump {
@@ -34,6 +35,8 @@ pub(super) struct DemuxPacketPump {
     rebuffer_audio_priority_without_audio_progress: usize,
     last_timing_log_at: Option<Instant>,
     last_poll_output_lead_throttled: bool,
+    last_empty_read_log: Option<(PlaybackSessionId, Instant)>,
+    pub(super) suppress_empty_read_log: bool,
     output_lead_throttle_started_at: Option<Instant>,
     output_lead_throttle_last_summary_at: Option<Instant>,
     output_lead_throttle_suppressed_count: u64,
@@ -633,7 +636,26 @@ mod tests {
         demux_video_recovery_required, duration_nsecs, eof_cached_backpressured_streams,
     };
     use std::os::raw::c_int;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn empty_read_diagnostics_resume_on_session_change_progress_or_interval() {
+        let mut pump = DemuxPacketPump::default();
+        let start = Instant::now();
+        let session = super::PlaybackSessionId(1);
+        pump.record_empty_read(session, true, start);
+        assert!(!pump.suppress_empty_read_log);
+        pump.record_empty_read(session, true, start);
+        assert!(pump.suppress_empty_read_log);
+        let next = start + super::EMPTY_READ_LOG_INTERVAL;
+        pump.record_empty_read(session, true, next);
+        assert!(!pump.suppress_empty_read_log);
+        pump.record_empty_read(session, false, next);
+        pump.record_empty_read(session, true, next);
+        assert!(!pump.suppress_empty_read_log);
+        pump.record_empty_read(super::PlaybackSessionId(2), true, next);
+        assert!(!pump.suppress_empty_read_log);
+    }
 
     fn packet_for_stream(stream_index: c_int) -> AvPacket {
         let mut packet = AvPacket::new().expect("packet allocates");

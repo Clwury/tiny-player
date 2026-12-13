@@ -20,6 +20,7 @@ use super::{
 };
 
 const PLAYBACK_PIPELINE_SNAPSHOT_LOG_INTERVAL: Duration = Duration::from_secs(1);
+const SLOW_FIRST_PACKET_WAIT: Duration = Duration::from_millis(100);
 
 pub(super) struct PlaybackPipelineSnapshotContext<'a> {
     pub(super) demux_cache: &'a DemuxPacketCache,
@@ -240,6 +241,50 @@ impl PlaybackPipelineSnapshot {
 
     pub(super) fn block_reasons(&self) -> &[PlaybackBlockReason] {
         &self.blocked_reasons
+    }
+
+    fn waiting_for_first_packet(&self) -> bool {
+        self.output_state == PlaybackOutputState::Syncing
+            && self.output_snapshot.first_video_frame_pending
+            && self.blocked_on == PlaybackBlockReason::DecoderInputEmpty
+            && !self.demux_snapshot_unavailable
+            && self.demux_reader_watermark.underrun
+            && self.demux_packet_snapshot.total_packets == 0
+            && self.owned_vulkan_frames == 0
+            && self.video_decode_snapshot.pending_input_packets == 0
+            && self.output_snapshot.pending_start_audio_frames == 0
+            && self.audio_decode_snapshot.is_none_or(|audio| {
+                audio.pending_input_packets == 0
+                    && audio.in_flight_packets == 0
+                    && audio.queued_frames == 0
+            })
+            && self
+                .audio_output_snapshot
+                .is_none_or(|audio| audio.total_pending_nsecs == 0)
+    }
+
+    pub(super) fn slow_first_packet_wait(&self) -> bool {
+        self.demux_read_blocked_for
+            .is_some_and(|elapsed| elapsed >= SLOW_FIRST_PACKET_WAIT)
+            && self.waiting_for_first_packet()
+    }
+
+    pub(super) fn buffered_audio_clock(&self) -> Option<u64> {
+        self.audio_output_snapshot
+            .filter(|audio| audio.total_pending_nsecs > 0)
+            .map(|audio| audio.played_timeline_nsecs)
+    }
+
+    fn stall_reason_class(&self, reason: &'static str) -> &'static str {
+        let class = playback_stall_reason_class(reason);
+        // Both sites observe the same empty pipeline during a single tick.
+        if matches!(class, "output_gate_decoded_video" | "demux_would_block")
+            && self.waiting_for_first_packet()
+        {
+            "waiting_for_first_packet"
+        } else {
+            class
+        }
     }
 
     #[cfg(test)]
@@ -597,6 +642,7 @@ impl PlaybackPipelineSnapshot {
 
 #[derive(Default)]
 pub(super) struct PlaybackPipelineTelemetry {
+    last_session: Option<PlaybackSessionId>,
     last_logged_at: Option<Instant>,
     last_blocked_on: Option<PlaybackBlockReason>,
     last_block_reasons: Vec<PlaybackBlockReason>,
@@ -625,7 +671,13 @@ impl PlaybackPipelineTelemetry {
         let now = Instant::now();
         let blocked_on = snapshot.blocked_on();
         let output_state = snapshot.output_state;
-        let stall_reason_class = playback_stall_reason_class(stall_reason);
+        let stall_reason_class = snapshot.stall_reason_class(stall_reason);
+        if self.last_session != Some(session_id) {
+            *self = Self {
+                last_session: Some(session_id),
+                ..Self::default()
+            };
+        }
         let state_changed = playback_stall_state_changed(
             self.last_blocked_on,
             self.last_block_reasons.as_slice(),
@@ -740,9 +792,8 @@ mod tests {
         playback_stall_reason_class, playback_stall_state_changed,
     };
 
-    #[test]
-    fn stall_log_separates_callback_pcm_from_tempo_media_and_prefill_threshold() {
-        let snapshot = PlaybackPipelineSnapshot {
+    fn sample_snapshot() -> PlaybackPipelineSnapshot {
+        PlaybackPipelineSnapshot {
             blocked_on: PlaybackBlockReason::AudioOutput,
             blocked_reasons: vec![PlaybackBlockReason::AudioOutput],
             output_state: PlaybackOutputState::Playing,
@@ -777,7 +828,71 @@ mod tests {
             owned_vulkan_frames: 0,
             demux_snapshot_unavailable: false,
             demux_read_blocked_for: None,
-        };
+        }
+    }
+
+    fn empty_seek_snapshot() -> PlaybackPipelineSnapshot {
+        let mut snapshot = sample_snapshot();
+        snapshot.blocked_on = PlaybackBlockReason::DecoderInputEmpty;
+        snapshot.blocked_reasons = vec![snapshot.blocked_on, PlaybackBlockReason::DemuxCache];
+        snapshot.output_state = PlaybackOutputState::Syncing;
+        snapshot.output_snapshot.first_video_frame_pending = true;
+        snapshot.demux_reader_watermark.underrun = true;
+        snapshot.audio_output_snapshot = None;
+        snapshot
+    }
+
+    #[test]
+    fn longer_wait_requires_a_blocked_read_and_empty_pipeline() {
+        let mut snapshot = empty_seek_snapshot();
+        assert!(!snapshot.slow_first_packet_wait());
+        snapshot.demux_read_blocked_for = Some(super::SLOW_FIRST_PACKET_WAIT);
+        assert!(snapshot.slow_first_packet_wait());
+        snapshot.demux_snapshot_unavailable = true;
+        assert!(!snapshot.slow_first_packet_wait());
+        snapshot.demux_snapshot_unavailable = false;
+        snapshot.demux_packet_snapshot.total_packets = 1;
+        assert!(!snapshot.slow_first_packet_wait());
+        snapshot.demux_packet_snapshot.total_packets = 0;
+        snapshot.owned_vulkan_frames = 1;
+        assert!(!snapshot.slow_first_packet_wait());
+        snapshot.owned_vulkan_frames = 0;
+        snapshot.audio_output_snapshot = sample_snapshot().audio_output_snapshot;
+        assert!(!snapshot.slow_first_packet_wait());
+        snapshot.audio_output_snapshot = None;
+        snapshot.output_state = PlaybackOutputState::Playing;
+        assert!(!snapshot.slow_first_packet_wait());
+    }
+
+    #[test]
+    fn first_packet_wait_logs_once_per_session_until_state_changes() {
+        let mut telemetry = super::PlaybackPipelineTelemetry::default();
+        let events = crate::test_logging::capture_events(|| {
+            for session in [PlaybackSessionId(1), PlaybackSessionId(2)] {
+                telemetry.observe_stall(
+                    session,
+                    "output_gate_decoded_video_wait",
+                    empty_seek_snapshot(),
+                );
+                telemetry.observe_stall(session, "demux_would_block_wait", empty_seek_snapshot());
+            }
+            let mut ready = empty_seek_snapshot();
+            ready.demux_packet_snapshot.total_packets = 1;
+            telemetry.observe_stall(
+                PlaybackSessionId(2),
+                "output_gate_decoded_video_wait",
+                ready,
+            );
+        });
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].fields["session_id"], "PlaybackSessionId(1)");
+        assert_eq!(events[1].fields["session_id"], "PlaybackSessionId(2)");
+        assert_eq!(events[2].fields["suppressed_repeats"], "1");
+    }
+
+    #[test]
+    fn stall_log_separates_callback_pcm_from_tempo_media_and_prefill_threshold() {
+        let snapshot = sample_snapshot();
         let events = crate::test_logging::capture_events(|| {
             snapshot.log(
                 PlaybackSessionId(7),

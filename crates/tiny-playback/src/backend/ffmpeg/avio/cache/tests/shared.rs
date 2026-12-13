@@ -127,11 +127,13 @@ fn cached_playback_seek_reuses_the_prefix_and_restarts_continuous_prefetch() {
         assert!(state.append_at(active_offset, &[1; 20]));
         assert!(state.append_retained_at(seek_offset, &[2; 20], HttpCacheRangeKind::Playback));
         let cache = HttpRingCache::from_state_for_test(state);
+        cache.finish_metadata_probe();
         let target = seek_offset + 5;
 
         cache.note_reader_offset(target, HttpCacheRangeKind::Playback);
 
         assert_eq!(cache.shared.take_restart_offset(), Some(target));
+        assert!(!cache.shared.begin_download_at(target).unwrap().seek_start);
         let prefix_end = seek_offset + 20;
         assert!(matches!(
             cache.shared.append_capacity_now(target),
@@ -141,6 +143,13 @@ fn cached_playback_seek_reuses_the_prefix_and_restarts_continuous_prefetch() {
             cache.shared.append_capacity_now(prefix_end),
             CacheAppendPermit::Ready(_)
         ));
+        assert!(
+            !cache
+                .shared
+                .begin_download_at(prefix_end)
+                .unwrap()
+                .seek_start
+        );
         let generation = cache.shared.download_generation();
         assert!(matches!(
             cache
@@ -185,7 +194,29 @@ fn a_new_playback_position_interrupts_retry_backoff_and_resets_the_active_range(
 }
 
 #[test]
-fn late_bytes_headers_and_eof_from_an_old_request_do_not_change_the_new_range() {
+fn first_byte_budget_only_applies_to_a_fresh_uncached_playback_seek() {
+    let cache = HttpRingCache::from_state_for_test(
+        HttpRingCacheState::new_with_cache_capacity(0, 128).with_content_len_hint(Some(2_000)),
+    );
+    let shared = &cache.shared;
+    assert!(!shared.begin_download_at(0).unwrap().seek_start);
+    cache.note_reader_offset(500, HttpCacheRangeKind::Playback);
+    assert_eq!(shared.take_restart_offset(), Some(500));
+    assert!(!shared.begin_download_at(500).unwrap().seek_start);
+    cache.finish_metadata_probe();
+    cache.note_reader_offset(0, HttpCacheRangeKind::Playback);
+    assert_eq!(shared.take_restart_offset(), Some(0));
+    let fresh = shared.begin_download_at(0).unwrap();
+    assert!(fresh.seek_start);
+    assert!(matches!(
+        shared.append_download_bytes(fresh.generation, 0, b"x"),
+        super::super::CacheAppendResult::Appended
+    ));
+    assert!(!shared.begin_download_at(1).unwrap().seek_start);
+}
+
+#[test]
+fn late_bytes_headers_errors_and_eof_from_an_old_request_do_not_change_the_new_range() {
     let cache = HttpRingCache::from_state_for_test(
         HttpRingCacheState::new(0).with_content_len_hint(Some(1_000_000)),
     );
@@ -199,6 +230,12 @@ fn late_bytes_headers_and_eof_from_an_old_request_do_not_change_the_new_range() 
         super::super::CacheAppendResult::Restart(500_000)
     ));
     cache.shared.set_content_len(generation, Some(12));
+    assert!(
+        !cache
+            .shared
+            .set_error_at(Some(generation), 500_000, "old timeout".into())
+    );
+    assert!(cache.shared.state.lock().unwrap().error.is_none());
     assert!(!cache.shared.mark_eof(generation));
     assert_eq!(cache.content_len(None), Some(1_000_000));
     assert!(!cache.has_cached_byte_at(500_000));
@@ -250,7 +287,9 @@ fn http_cache_read_error_does_not_poison_cached_prefix() {
     let mut state = HttpRingCacheState::new(0).with_content_len_hint(Some(1_000));
     assert!(state.append_at(0, b"abcdef"));
     let cache = HttpRingCache::from_state_for_test(state);
-    cache.shared.set_error_at(6, "range failed".to_string());
+    cache
+        .shared
+        .set_error_at(None, 6, "range failed".to_string());
 
     let mut cached = [0; 6];
     assert!(matches!(
@@ -310,7 +349,9 @@ fn http_cache_read_error_waits_while_side_range_can_recover_gap() {
     let cache = HttpRingCache::from_state_for_test(
         HttpRingCacheState::new(0).with_content_len_hint(Some(1_000)),
     );
-    cache.shared.set_error_at(500, "temporary gap".to_string());
+    cache
+        .shared
+        .set_error_at(None, 500, "temporary gap".to_string());
     let request = CacheRestartRequest {
         generation: 0,
         offset: 500,
@@ -335,7 +376,9 @@ fn http_cache_successful_side_append_clears_matching_read_error() {
     let cache = HttpRingCache::from_state_for_test(
         HttpRingCacheState::new(0).with_content_len_hint(Some(1_000)),
     );
-    cache.shared.set_error_at(500, "temporary gap".to_string());
+    cache
+        .shared
+        .set_error_at(None, 500, "temporary gap".to_string());
     let request = CacheRestartRequest {
         generation: 0,
         offset: 500,
@@ -727,7 +770,7 @@ fn http_cache_shared_uses_small_range_for_initial_empty_playback_request() {
     };
 
     assert_eq!(
-        shared.playback_range_request_bytes(0),
+        shared.begin_download_at(0).unwrap().request_bytes,
         HTTP_CACHE_SMALL_RANGE_REQUEST_BYTES
     );
 
@@ -737,13 +780,10 @@ fn http_cache_shared_uses_small_range_for_initial_empty_playback_request() {
     }
 
     assert_eq!(
-        shared.playback_range_request_bytes(6),
+        shared.begin_download_at(6).unwrap().request_bytes,
         HTTP_CACHE_RANGE_REQUEST_BYTES
     );
-    assert_eq!(
-        shared.playback_range_request_bytes(0),
-        HTTP_CACHE_RANGE_REQUEST_BYTES
-    );
+    assert!(shared.begin_download_at(0).is_none());
 }
 
 #[test]

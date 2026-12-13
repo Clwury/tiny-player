@@ -1,9 +1,10 @@
 use std::{error::Error as StdError, sync::Arc, time::Duration};
 
+use super::super::HTTP_CACHE_SEEK_FIRST_BYTE_TIMEOUT;
 use super::{
     HTTP_CACHE_NETWORK_READ_TIMEOUT,
     cache::{
-        CacheAppendPermit, CacheAppendResult, CacheRetryPermit, HttpRingCacheShared,
+        CacheAppendPermit, CacheAppendResult, CacheRetryPermit, HttpRingCacheShared, PlaybackRange,
         SideDownloadRequest,
     },
     http::{
@@ -33,8 +34,15 @@ enum HttpDownloadOutcome {
 struct HttpDownloadError {
     offset: u64,
     message: String,
-    retryable: bool,
-    cancelled: bool,
+    kind: HttpFailure,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HttpFailure {
+    Cancelled,
+    Permanent,
+    Transient,
+    SeekFirstByteTimeout,
 }
 
 impl HttpDownloadError {
@@ -42,8 +50,7 @@ impl HttpDownloadError {
         Self {
             offset,
             message: "HTTP 请求已被替代或取消".into(),
-            retryable: false,
-            cancelled: true,
+            kind: HttpFailure::Cancelled,
         }
     }
 
@@ -51,27 +58,51 @@ impl HttpDownloadError {
         Self {
             offset,
             message,
-            retryable,
-            cancelled: false,
+            kind: if retryable {
+                HttpFailure::Transient
+            } else {
+                HttpFailure::Permanent
+            },
         }
+    }
+
+    fn retryable(&self) -> bool {
+        matches!(
+            self.kind,
+            HttpFailure::Transient | HttpFailure::SeekFirstByteTimeout
+        )
     }
 }
 
 #[derive(Default)]
 struct HttpRetryState {
-    offset: Option<u64>,
+    cursor: Option<(u64, u64)>,
     retries: u32,
+    bounded_seek: bool,
 }
 
 impl HttpRetryState {
-    fn next_delay(&mut self, offset: u64) -> Option<(u32, Duration)> {
-        if self.offset != Some(offset) {
-            self.offset = Some(offset);
-            self.retries = 0;
+    fn use_bounded_range(&self, generation: u64, offset: u64) -> bool {
+        self.bounded_seek && self.cursor == Some((generation, offset))
+    }
+
+    fn next_delay(
+        &mut self,
+        generation: u64,
+        error: &HttpDownloadError,
+    ) -> Option<(u32, Duration)> {
+        if !error.retryable() {
+            return None;
+        }
+        let cursor = (generation, error.offset);
+        if self.cursor != Some(cursor) {
+            self.reset();
+            self.cursor = Some(cursor);
         }
         if self.retries >= HTTP_CACHE_MAX_RETRIES {
             return None;
         }
+        self.bounded_seek |= error.kind == HttpFailure::SeekFirstByteTimeout;
         let multiplier = 1_u32.checked_shl(self.retries).unwrap_or(u32::MAX);
         let delay = HTTP_CACHE_RETRY_BASE_DELAY
             .saturating_mul(multiplier)
@@ -81,8 +112,7 @@ impl HttpRetryState {
     }
 
     fn reset(&mut self) {
-        self.offset = None;
-        self.retries = 0;
+        *self = Self::default();
     }
 }
 
@@ -94,7 +124,7 @@ pub(super) fn http_ring_cache_download_loop(
     let client = match HttpClient::new() {
         Ok(client) => client,
         Err(error) => {
-            shared.set_error_at(0, format!("创建 HTTP 视频缓存客户端失败：{error}"));
+            shared.set_error_at(None, 0, format!("创建 HTTP 视频缓存客户端失败：{error}"));
             return;
         }
     };
@@ -121,8 +151,21 @@ pub(super) fn http_ring_cache_download_loop(
             CacheAppendPermit::Stopped => return,
         }
 
-        let request_generation = shared.download_generation();
-        match download_http_cache_range(&client, &url, &headers, Arc::clone(&shared), offset) {
+        let Some(range) = shared.begin_download_at(offset) else {
+            offset = shared.download_offset();
+            retry_state.reset();
+            continue;
+        };
+        let request_generation = range.generation;
+        let bounded_seek = retry_state.use_bounded_range(request_generation, offset);
+        match download_playback_range(
+            &client,
+            &url,
+            &headers,
+            Arc::clone(&shared),
+            range,
+            bounded_seek,
+        ) {
             Ok(HttpDownloadOutcome::Eof) => {
                 retry_state.reset();
                 if !shared.mark_eof(request_generation) {
@@ -148,17 +191,20 @@ pub(super) fn http_ring_cache_download_loop(
                     retry_state.reset();
                     continue;
                 }
-                if error.cancelled {
+                if error.kind == HttpFailure::Cancelled
+                    || shared.request_cancelled(request_generation, None)
+                {
                     offset = shared.download_offset();
                     retry_state.reset();
                     continue;
                 }
                 offset = error.offset;
-                if error.retryable
-                    && let Some((retry, delay)) = retry_state.next_delay(error.offset)
-                {
+                if let Some((retry, delay)) = retry_state.next_delay(request_generation, &error) {
                     tracing::warn!(
                         offset = error.offset,
+                        generation = request_generation,
+                        reason = ?error.kind,
+                        bounded_seek = retry_state.bounded_seek,
                         retry,
                         max_retries = HTTP_CACHE_MAX_RETRIES,
                         retry_delay_ms = delay.as_millis(),
@@ -176,12 +222,12 @@ pub(super) fn http_ring_cache_download_loop(
                     tracing::warn!(
                         offset = error.offset,
                         reader_offset,
-                        retryable = error.retryable,
+                        retryable = error.retryable(),
                         error = %error.message,
                         "HTTP prefetch failed; deferring playback error until the reader reaches the gap"
                     );
                     match shared.wait_for_reader_at_or_restart(error.offset) {
-                        CacheRetryPermit::Ready if error.retryable => {
+                        CacheRetryPermit::Ready if error.retryable() => {
                             retry_state.reset();
                             continue;
                         }
@@ -195,7 +241,11 @@ pub(super) fn http_ring_cache_download_loop(
                     }
                 }
 
-                shared.set_error_at(error.offset, error.message);
+                if !shared.set_error_at(Some(request_generation), error.offset, error.message) {
+                    offset = shared.download_offset();
+                    retry_state.reset();
+                    continue;
+                }
                 match shared.wait_for_restart_after_error(error.offset) {
                     CacheRetryPermit::Ready => {
                         retry_state.reset();
@@ -263,13 +313,12 @@ pub(super) fn http_ring_cache_side_download_loop(
                         shared.finish_side_download(request, false);
                         return;
                     }
-                    if error.cancelled {
+                    if error.kind == HttpFailure::Cancelled {
                         shared.finish_side_download(request, false);
                         break;
                     }
                     offset = error.offset;
-                    if error.retryable
-                        && let Some((retry, delay)) = retry_state.next_delay(error.offset)
+                    if let Some((retry, delay)) = retry_state.next_delay(request.generation, &error)
                     {
                         tracing::warn!(
                             offset = error.offset,
@@ -295,24 +344,30 @@ pub(super) fn http_ring_cache_side_download_loop(
     }
 }
 
-fn download_http_cache_range(
+fn download_playback_range(
     client: &HttpClient,
     url: &str,
     headers: &[(reqwest::header::HeaderName, reqwest::header::HeaderValue)],
     shared: Arc<HttpRingCacheShared>,
-    mut offset: u64,
+    request_range: PlaybackRange,
+    bounded_seek: bool,
 ) -> std::result::Result<HttpDownloadOutcome, HttpDownloadError> {
-    let generation = shared
-        .begin_download_at(offset)
-        .ok_or_else(|| HttpDownloadError::cancelled(offset))?;
-    let known_content_len = shared.content_len_now();
+    let PlaybackRange {
+        mut offset,
+        generation,
+        content_len: known_content_len,
+        request_bytes,
+        continuous,
+        seek_start,
+    } = request_range;
     if known_content_len.is_some_and(|content_len| offset >= content_len) {
         return Ok(HttpDownloadOutcome::Eof);
     }
 
-    let range_request_bytes =
-        http_cache_playback_range_request_bytes(shared.playback_range_request_bytes(offset));
-    let continuous_request = shared.continuous_playback_requests();
+    let range_request_bytes = http_cache_playback_range_request_bytes(request_bytes);
+    let bounded_seek = bounded_seek && seek_start;
+    let continuous_request = continuous && !bounded_seek;
+    let first_byte_timeout = seek_start.then_some(HTTP_CACHE_SEEK_FIRST_BYTE_TIMEOUT);
     // Some Emby proxy chains do not start a response for an omitted Range end
     // (`bytes=0-`) even though they immediately serve bounded ranges. Preserve
     // mpv's one-live-response behavior without that compatibility trap by
@@ -330,8 +385,14 @@ fn download_http_cache_range(
     let range_len = continuous_content_end
         .is_none()
         .then(|| http_cache_range_request_len(offset, known_content_len, range_request_bytes));
-    let request_timeout = range_len.map(http_cache_range_request_timeout);
-    let request_range_mode = if continuous_content_end.is_some() {
+    // The recovery range is bounded in bytes. Slow but healthy body reads
+    // after its first byte must not be cut off by a whole-response timer.
+    let request_timeout = range_len
+        .filter(|_| !seek_start)
+        .map(http_cache_range_request_timeout);
+    let request_range_mode = if bounded_seek {
+        "seek_recovery_bounded"
+    } else if continuous_content_end.is_some() {
         "continuous_explicit_end"
     } else if continuous_request {
         "bootstrap_bounded"
@@ -340,6 +401,8 @@ fn download_http_cache_range(
     };
     tracing::debug!(
         offset,
+        generation,
+        first_byte_timeout_ms = ?first_byte_timeout.map(|timeout| timeout.as_millis()),
         range = %range,
         range_len = ?range_len,
         continuous_request,
@@ -362,7 +425,14 @@ fn download_http_cache_range(
         request = request.header(name, value);
     }
 
-    let mut response = client.send(request, Arc::clone(&shared), None, offset, generation)?;
+    let mut response = client.send(
+        request,
+        Arc::clone(&shared),
+        None,
+        offset,
+        generation,
+        first_byte_timeout,
+    )?;
     let status = response.response.status();
     let requested_end = continuous_content_end
         .map(|end| end + 1)
@@ -484,6 +554,7 @@ fn download_http_side_cache_range(
         Some(request),
         offset,
         request.generation,
+        None,
     )?;
     let validated = validate_http_response(
         &response.response,
@@ -679,17 +750,28 @@ mod tests {
         time::Duration,
     };
 
-    use super::HttpClient;
-
     use super::super::super::{
         HTTP_CACHE_RANGE_REQUEST_BYTES, HTTP_CACHE_SMALL_RANGE_REQUEST_BYTES,
     };
     use super::super::cache::{HttpCacheRangeKind, SideDownloadRequest};
     use super::super::{HttpRingCache, HttpRingCacheState};
     use super::{
-        HTTP_CACHE_MAX_RETRIES, HttpDownloadOutcome, HttpRetryState, download_http_cache_range,
+        HTTP_CACHE_MAX_RETRIES, HttpClient, HttpDownloadError, HttpDownloadOutcome, HttpRetryState,
         http_cache_status_should_retry, side_request_remaining_bytes, transient_http_error_message,
     };
+
+    fn download_http_cache_range(
+        client: &HttpClient,
+        url: &str,
+        headers: &[(reqwest::header::HeaderName, reqwest::header::HeaderValue)],
+        shared: std::sync::Arc<super::HttpRingCacheShared>,
+        offset: u64,
+    ) -> Result<HttpDownloadOutcome, HttpDownloadError> {
+        let range = shared
+            .begin_download_at(offset)
+            .ok_or_else(|| HttpDownloadError::cancelled(offset))?;
+        super::download_playback_range(client, url, headers, shared, range, false)
+    }
 
     fn serve_response(response: String) -> (String, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -919,7 +1001,7 @@ mod tests {
             worker.join().unwrap();
             server.join().unwrap();
             assert!(
-                result.unwrap().unwrap_err().cancelled,
+                result.unwrap().unwrap_err().kind == super::HttpFailure::Cancelled,
                 "headers={send_headers}"
             );
             assert_eq!(
@@ -986,7 +1068,10 @@ mod tests {
             release_tx.send(()).unwrap();
             worker.join().unwrap();
             server.join().unwrap();
-            assert!(result.unwrap().unwrap_err().cancelled);
+            assert_eq!(
+                result.unwrap().unwrap_err().kind,
+                super::HttpFailure::Cancelled
+            );
         }
     }
 
@@ -1042,7 +1127,7 @@ mod tests {
                 result,
                 Ok(HttpDownloadOutcome::Stopped)
                     | Err(super::HttpDownloadError {
-                        cancelled: true,
+                        kind: super::HttpFailure::Cancelled,
                         ..
                     })
             ),
@@ -1377,19 +1462,19 @@ mod tests {
         )
         .expect_err("a truncated 206 subrange is retryable");
 
-        assert!(error.retryable, "error={error:?}");
+        assert!(error.retryable(), "error={error:?}");
         assert!(error.offset < range_start + range_len);
         assert!(error.offset > range_start);
         let mut retry = HttpRetryState::default();
         let (attempt, delay) = retry
-            .next_delay(error.offset)
+            .next_delay(0, &error)
             .expect("the truncated response receives a bounded retry");
         assert_eq!(attempt, 1);
         assert_eq!(delay, Duration::from_millis(200));
         for _ in 1..HTTP_CACHE_MAX_RETRIES {
-            assert!(retry.next_delay(error.offset).is_some());
+            assert!(retry.next_delay(0, &error).is_some());
         }
-        assert!(retry.next_delay(error.offset).is_none());
+        assert!(retry.next_delay(0, &error).is_none());
         server.join().expect("test HTTP server joins");
     }
 
@@ -1419,16 +1504,47 @@ mod tests {
     #[test]
     fn http_cache_retry_backoff_is_bounded_and_resets_for_new_offset() {
         let mut state = HttpRetryState::default();
+        let mut error = super::HttpDownloadError::new(100, String::new(), true);
         let delays = (0..HTTP_CACHE_MAX_RETRIES)
-            .map(|_| state.next_delay(100).expect("retry remains").1.as_millis())
+            .map(|_| {
+                state
+                    .next_delay(1, &error)
+                    .expect("retry remains")
+                    .1
+                    .as_millis()
+            })
             .collect::<Vec<_>>();
 
         assert_eq!(delays, vec![200, 400, 800, 1_600, 2_000]);
-        assert!(state.next_delay(100).is_none());
+        assert!(state.next_delay(1, &error).is_none());
+        error.offset = 200;
         assert_eq!(
-            state.next_delay(200).expect("new offset resets retries").1,
+            state
+                .next_delay(1, &error)
+                .expect("new offset resets retries")
+                .1,
             std::time::Duration::from_millis(200)
         );
+    }
+
+    #[test]
+    fn bounded_seek_shares_the_retry_limit_only_at_the_same_generation_and_offset() {
+        let mut state = HttpRetryState::default();
+        let mut error = super::HttpDownloadError::new(100, String::new(), true);
+        assert_eq!(state.next_delay(1, &error).unwrap().0, 1);
+        assert!(!state.use_bounded_range(1, 100));
+        error.kind = super::HttpFailure::SeekFirstByteTimeout;
+        assert_eq!(state.next_delay(1, &error).unwrap().0, 2);
+        error.kind = super::HttpFailure::Transient;
+        for attempt in 3..=HTTP_CACHE_MAX_RETRIES {
+            assert_eq!(state.next_delay(1, &error).unwrap().0, attempt);
+            assert!(state.use_bounded_range(1, 100));
+        }
+        assert!(state.next_delay(1, &error).is_none());
+        assert!(!state.use_bounded_range(1, 101));
+        assert!(!state.use_bounded_range(2, 100));
+        assert_eq!(state.next_delay(2, &error).unwrap().0, 1);
+        assert!(!state.use_bounded_range(2, 100));
     }
 
     #[test]
