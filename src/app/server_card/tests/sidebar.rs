@@ -155,11 +155,12 @@ fn sidebar_menu_uses_the_scrolled_button_edge_for_different_click_positions(
     let list = cx.debug_bounds("sidebar-servers").unwrap();
     let before = cx.debug_bounds("sidebar-server-third").unwrap();
     cx.simulate_mouse_move(list.center(), None, Modifiers::default());
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position: list.center(),
         delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
         modifiers: Modifiers::default(),
         touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
     let row = cx.debug_bounds("sidebar-server-third").unwrap();
@@ -480,11 +481,12 @@ fn sidebar_can_scroll_during_drag_and_drop_on_a_previously_hidden_server(cx: &mu
     let add = cx.debug_bounds("sidebar-add-server").unwrap();
     assert!(cx.debug_bounds("sidebar-server-server-19").unwrap().top() > list.bottom());
     begin_drag(cx, first.center());
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position: first.center(),
         delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-2000.0))),
         modifiers: Modifiers::default(),
         touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
     assert!(cx.update(|_, cx| cx.has_active_drag()));

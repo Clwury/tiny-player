@@ -82,7 +82,7 @@ impl Render for PlaybackPage {
             .text_color(rgb(0xe6edf3))
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_move(cx.listener(Self::handle_mouse_move))
-            .on_scroll_wheel(cx.listener(Self::handle_surface_scroll_wheel))
+            .on_scroll(cx.listener(Self::handle_surface_scroll))
             .child(VideoViewport::new(
                 self.presentation.frame.source_size,
                 corners,

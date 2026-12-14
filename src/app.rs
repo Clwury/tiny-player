@@ -36,6 +36,7 @@ use notification::AppNotificationQueue;
 pub struct TinyApp {
     add_server_dialog: Option<Entity<AddServerDialogState>>,
     settings_window: Option<WindowHandle<settings_window::SettingsWindow>>,
+    opening_settings_window: bool,
     open_server_menu: Option<ServerContextMenu>,
     server_icon_picker: Option<server_icon_picker::ServerIconPicker>,
     server_reorder: Option<server_reorder::ServerReorder>,
@@ -126,6 +127,7 @@ impl TinyApp {
         let mut app = Self {
             add_server_dialog: None,
             settings_window: None,
+            opening_settings_window: false,
             open_server_menu: None,
             server_icon_picker: None,
             server_reorder: None,

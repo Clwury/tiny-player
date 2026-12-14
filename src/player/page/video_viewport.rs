@@ -29,14 +29,6 @@ impl VideoViewport {
     }
 }
 
-impl IntoElement for VideoViewport {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for VideoViewport {
     type RequestLayoutState = ();
     type PrepaintState = ();

@@ -198,7 +198,7 @@ impl PlaybackPage {
             .on_mouse_down_out(cx.listener(|page, _, _, cx| {
                 page.close_episode_list(cx);
             }))
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
     }
 
     pub(super) fn render_episode_list(
@@ -230,7 +230,7 @@ impl PlaybackPage {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex()

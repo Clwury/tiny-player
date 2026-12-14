@@ -227,14 +227,6 @@ struct SubtitleOffsetMeasurement {
     video_height: Pixels,
 }
 
-impl IntoElement for ClampedSubtitleText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for ClampedSubtitleText {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -679,14 +671,6 @@ impl gpui::Element for SubtitleBitmapElement {
             0,
             false,
         );
-    }
-}
-
-impl IntoElement for SubtitleBitmapElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

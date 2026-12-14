@@ -396,11 +396,12 @@ fn set_subtitle_menu_tracks(page: &Entity<HomeContent>, cx: &mut VisualTestConte
 fn scroll_subtitle_menu(cx: &mut VisualTestContext, delta: f32) {
     let menu = cx.debug_bounds("series-detail-subtitle-menu").unwrap();
     cx.simulate_mouse_move(menu.center(), None, Modifiers::default());
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position: menu.center(),
         delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(delta))),
         modifiers: Modifiers::default(),
         touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
 }

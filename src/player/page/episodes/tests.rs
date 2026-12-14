@@ -133,26 +133,19 @@ fn scrollbar_thumb(cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
     cx.update(|window, cx| {
         let scale = window.scale_factor();
         let theme = theme::get(cx);
-        let thumb = window.painted_quads().into_iter().find(|quad| {
-            (quad.background == theme.scrollbar_thumb.into()
-                || quad.background == theme.scrollbar_thumb_hover.into())
-                && quad.bounds.size.width
-                    == px(crate::ui::scrollbar::SCROLLBAR_WIDTH_PX).scale(scale)
-        })?;
-        assert_eq!(
-            thumb.bounds.intersect(&thumb.content_mask.bounds),
-            thumb.bounds
-        );
-        Some(Bounds::new(
-            point(
-                px(thumb.bounds.left().0 / scale),
-                px(thumb.bounds.top().0 / scale),
-            ),
-            size(
-                px(thumb.bounds.size.width.0 / scale),
-                px(thumb.bounds.size.height.0 / scale),
-            ),
-        ))
+        let quads = window.painted_quads();
+        let thumb = quads
+            .iter()
+            .filter(|quad| {
+                (quad.background == theme.scrollbar_thumb.into()
+                    || quad.background == theme.scrollbar_thumb_hover.into())
+                    && quad.bounds.size.width
+                        == px(crate::ui::scrollbar::SCROLLBAR_WIDTH_PX).scale(scale)
+            })
+            .collect::<Vec<_>>();
+        let bounds = thumb.first()?.bounds;
+        crate::ui::paint::assert_quad_coverage(&thumb, bounds);
+        Some(bounds.map(|p| px(p.0 / scale)))
     })
 }
 
@@ -400,11 +393,12 @@ fn episode_drawer_scrolls_to_current_and_keeps_the_fullscreen_cursor_visible(
             .offset()
     });
     cx.simulate_mouse_move(list.center(), None, Modifiers::default());
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: list.center(),
         delta: ScrollDelta::Lines(point(0.0, -6.0)),
         modifiers: Modifiers::default(),
         touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
     assert_eq!(

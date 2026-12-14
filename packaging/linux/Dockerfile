@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     spirv-headers xz-utils zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 
-ARG RUST_VERSION=1.97.0
+ARG RUST_VERSION=1.100.0
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
 ENV PATH=/opt/cargo/bin:/usr/local/bin:/usr/bin:/bin
 RUN curl --fail --location --retry 3 https://sh.rustup.rs -o /tmp/rustup-init.sh \

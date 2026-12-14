@@ -379,8 +379,9 @@ fn assert_bgra_frame(frame: BgraImage) {
         }
     );
     assert_eq!(frame.bytes().len(), 320 * 180 * 4);
-    assert!(frame.bytes().chunks_exact(4).all(|pixel| pixel[3] == 255));
-    assert!(frame.bytes().chunks_exact(4).any(|pixel| pixel[0] != 0));
+    let (pixels, _) = frame.bytes().as_chunks::<4>();
+    assert!(pixels.iter().all(|pixel| pixel[3] == 255));
+    assert!(pixels.iter().any(|pixel| pixel[0] != 0));
 }
 
 #[test]

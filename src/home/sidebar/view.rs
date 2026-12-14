@@ -697,11 +697,12 @@ mod tests {
             assert_eq!(user.size.height, px(38.0));
             assert!(user.bottom() <= px(height));
             cx.simulate_mouse_move(list.center(), None, Modifiers::default());
-            cx.simulate_event(gpui::ScrollWheelEvent {
+            cx.simulate_event(gpui::ScrollEvent {
                 position: list.center(),
                 delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-2000.0))),
                 modifiers: Modifiers::default(),
                 touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
             });
             cx.run_until_parked();
             assert_eq!(cx.debug_bounds("sidebar-add-server").unwrap(), add);

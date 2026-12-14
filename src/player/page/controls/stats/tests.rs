@@ -478,7 +478,7 @@ fn stats_forward_pointer_events_to_the_playback_surface_without_copying(
                                 view.drags += 1;
                             }
                         }))
-                        .on_scroll_wheel(cx.listener(|view, _, _, _| view.scrolls += 1)),
+                        .on_scroll(cx.listener(|view, _, _, _| view.scrolls += 1)),
                 )
                 .child(playback_details_overlay(
                     [
@@ -540,11 +540,12 @@ fn stats_forward_pointer_events_to_the_playback_surface_without_copying(
         if view.read_with(cx, |view, _| view.scroll_handle.max_offset().y == px(0.0)) {
             expected_scrolls += 1;
         }
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: points[0],
             delta: ScrollDelta::Lines(gpui::point(0.0, -3.0)),
             modifiers: gpui::Modifiers::default(),
             touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
         cx.run_until_parked();
         assert_eq!(view.read_with(cx, |view, _| view.scrolls), expected_scrolls);

@@ -2,9 +2,8 @@ use std::{cell::Cell, ops::Deref, panic::Location, rc::Rc};
 
 use gpui::{
     App, Bounds, ContentMask, CursorStyle, Element, ElementId, GlobalElementId, Hitbox,
-    HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Position, ScrollHandle, Style, Window, fill, point, px,
-    relative, size,
+    HitboxBehavior, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Position, ScrollHandle, Style, Window, fill, point, px, relative, size,
 };
 
 use crate::theme;
@@ -97,14 +96,6 @@ impl Scrollbar {
 
     pub(crate) fn right_inset(mut self, inset: Pixels) -> Self {
         self.right_inset = inset.max(px(0.0));
-        self
-    }
-}
-
-impl IntoElement for Scrollbar {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
         self
     }
 }

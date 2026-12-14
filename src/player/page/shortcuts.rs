@@ -256,7 +256,7 @@ mod tests {
 
     fn shortcut_for_keystroke(key: &str, is_held: bool) -> Option<PlaybackShortcut> {
         playback_shortcut_for_event(&KeyDownEvent {
-            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            keystroke: gpui::Keystroke::parse_with_os(key, gpui::OperatingSystem::Unknown).unwrap(),
             is_held,
             prefer_character_input: false,
         })

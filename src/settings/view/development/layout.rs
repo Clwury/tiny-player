@@ -105,7 +105,7 @@ impl PlaybackSettingsDialogState {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll_handle)
-                            .on_scroll_wheel(move |_, _, cx| {
+                            .on_scroll(move |_, _, cx| {
                                 dropdown.update(cx, |state, cx| state.close(cx))
                             })
                             .px_8()

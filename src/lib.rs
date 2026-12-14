@@ -72,17 +72,19 @@ pub fn run() {
                 cx,
             );
 
-            cx.open_window(
+            let main_window = cx.open_window(
                 app::app_window_options(
                     APP_NAME.into(),
                     bounds,
                     size(px(MIN_WINDOW_WIDTH as f32), px(MIN_WINDOW_HEIGHT as f32)),
                 ),
                 |_, cx| cx.new(|cx| TinyApp::new(cache, startup_error, cx)),
-            )
-            .unwrap();
-
-            cx.activate(true);
+            );
+            cx.spawn(async move |cx| {
+                main_window.await.expect("failed to open the main window");
+                cx.update(|cx| cx.activate(true));
+            })
+            .detach();
         });
 }
 

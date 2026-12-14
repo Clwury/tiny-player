@@ -38,11 +38,12 @@ fn wheel_over_toolbar_and_fitting_overlays_changes_volume_once(cx: &mut TestAppC
                     page.read_with(cx, |page, _| page.session.controls_view().volume.level);
                 for (delta, expected) in [(-3.0, volume - 0.02), (3.0, volume)] {
                     let commands = backend.borrow().commands.len();
-                    cx.simulate_event(ScrollWheelEvent {
+                    cx.simulate_event(ScrollEvent {
                         position,
                         delta: ScrollDelta::Lines(point(0.0, delta)),
                         modifiers: Modifiers::default(),
                         touch_phase: gpui::TouchPhase::Moved,
+                        source: gpui::ScrollSource::Pointer,
                     });
                     cx.run_until_parked();
                     assert!(
@@ -99,11 +100,12 @@ fn overflowing_overlays_keep_volume_at_scroll_boundaries_then_forward_wheel_afte
             scroll.set_offset(point(px(0.0), offset));
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
-            cx.simulate_event(ScrollWheelEvent {
+            cx.simulate_event(ScrollEvent {
                 position,
                 delta: ScrollDelta::Lines(point(0.0, delta)),
                 modifiers: Modifiers::default(),
                 touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
             });
             cx.run_until_parked();
             assert_eq!(
@@ -121,11 +123,12 @@ fn overflowing_overlays_keep_volume_at_scroll_boundaries_then_forward_wheel_afte
         assert_eq!(scroll.max_offset().y, px(0.0));
         let position = cx.debug_bounds(selector).unwrap().center();
         for (delta, expected) in [(-3.0, volume - 0.02), (3.0, volume)] {
-            cx.simulate_event(ScrollWheelEvent {
+            cx.simulate_event(ScrollEvent {
                 position,
                 delta: ScrollDelta::Lines(point(0.0, delta)),
                 modifiers: Modifiers::default(),
                 touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
             });
             cx.run_until_parked();
             assert!(
@@ -269,11 +272,12 @@ fn shortcut_help_translations_wrap_and_scroll_without_adjusting_volume(cx: &mut 
                 assert!(separator.right() < p.left());
             }
             let volume = page.read_with(cx, |page, _| page.session.controls_view().volume.level);
-            cx.simulate_event(ScrollWheelEvent {
+            cx.simulate_event(ScrollEvent {
                 position: overlay.center(),
                 delta: ScrollDelta::Lines(point(0.0, -100.0)),
                 modifiers: Modifiers::default(),
                 touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
             });
             cx.run_until_parked();
             assert_eq!(

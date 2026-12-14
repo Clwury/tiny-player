@@ -113,7 +113,7 @@ AppImage 内嵌 GitHub Release 更新信息，并提供同名 `.zsync`，供外�
 
 完整解压 `tiny-player-<version>-windows-x86_64.zip`（`<version>` 为所下载包的实际版本号），双击目录中的 `tiny-player.exe`。移动应用时保留整个目录，包括 DLL 和 `share/` 资源。配置与缓存保存在 Windows 用户目录中。
 
-自行构建需要 Rust MSVC 工具链、Visual Studio 2022 C++ x64 Build Tools、Windows SDK，以及 64 位 Python 3.12。在仓库根目录的 PowerShell 中运行：
+自行构建需要 Rust MSVC 工具链 1.100 或更高版本、Visual Studio 2022 C++ x64 Build Tools、Windows SDK，以及 64 位 Python 3.12。在仓库根目录的 PowerShell 中运行：
 
 ```powershell
 .\scripts\package-windows.ps1
@@ -135,7 +135,7 @@ Linux 的完整测试需要 `dbus-daemon`；播放抑制测试会启动隔离的
 
 克隆仓库后，Linux 开发环境需要：
 
-- Rust stable、C/C++ 构建工具、Clang/libclang、pkg-config。
+- Rust 稳定版 1.100 或更高版本、C/C++ 构建工具、Clang/libclang、pkg-config。
 - FFmpeg 8.1 或 9.x、libplacebo 7.x，以及相应的开发头文件。
 - Vulkan 头文件、loader 和显卡驱动，以及 ALSA、Wayland/X11 等依赖，完整列表见 [PKGBUILD](PKGBUILD)。
 
@@ -265,7 +265,7 @@ Linux 源码构建还需要 libudev 开发包（Ubuntu 的 `libudev-dev`、Arch 
 
 感谢以下项目与应用提供的基础能力、实现参考和设计启发：
 
-- [Zed / GPUI](https://github.com/zed-industries/zed)
+- [Zed](https://github.com/zed-industries/zed) / [GPUI](https://github.com/zed-industries/gpui)
 - [gpui-kit](https://github.com/longbridge/gpui-kit)
 - [Tsukimi](https://github.com/tsukinaha/tsukimi)
 - [mpv](https://github.com/mpv-player/mpv)

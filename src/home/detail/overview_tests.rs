@@ -80,11 +80,12 @@ fn long_movie_overview_opens_centered_scrollable_overlay_and_restores_focus(
             .offset()
     });
     cx.simulate_mouse_move(scroll.center(), None, Modifiers::default());
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position: scroll.center(),
         delta: gpui::ScrollDelta::Lines(point(0.0, -6.0)),
         modifiers: Modifiers::default(),
         touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
     page.read_with(cx, |page, _| {

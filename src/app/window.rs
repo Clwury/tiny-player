@@ -525,31 +525,11 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(!borders.is_empty(), visible);
             if visible {
-                // Different corner colors may partition the frame, but each
-                // device pixel must retain a single fill/border calculation.
-                assert_eq!(
-                    quads.iter().filter(|quad| quad.bounds == bounds).count(),
-                    borders.len()
-                );
-                for (index, border) in borders.iter().enumerate() {
-                    for other in &borders[index + 1..] {
-                        assert!(
-                            border
-                                .content_mask
-                                .bounds
-                                .intersect(&other.content_mask.bounds)
-                                .is_empty()
-                        );
-                    }
-                }
-                let area: f32 = borders
+                let frame = quads
                     .iter()
-                    .map(|border| {
-                        let mask = border.content_mask.bounds;
-                        mask.size.width.0 * mask.size.height.0
-                    })
-                    .sum();
-                assert_eq!(area, width * height * scale * scale);
+                    .filter(|quad| quad.bounds == bounds)
+                    .collect::<Vec<_>>();
+                crate::ui::paint::assert_quad_coverage(&frame, bounds);
                 let content_bounds = Bounds::new(
                     point(px(1.0), px(1.0)),
                     size(px(width - 2.0), px(height - 2.0)),
@@ -601,6 +581,7 @@ mod tests {
             app
         });
         app.update(main_cx, |app, cx| app.open_settings_window(cx));
+        main_cx.run_until_parked();
         let settings = app.read_with(main_cx, |app, _| app.settings_window.unwrap());
         let mut settings_cx = VisualTestContext::from_window(settings.into(), &main_cx.cx);
         for cx in [main_cx, &mut settings_cx] {
@@ -641,6 +622,7 @@ mod tests {
         app.update(main_cx, |app, cx| {
             app.open_settings_window_with_mode(SettingsDialogMode::User, cx)
         });
+        main_cx.run_until_parked();
         let settings = app.read_with(main_cx, |app, _| app.settings_window.unwrap());
         let mut settings_cx = VisualTestContext::from_window(settings.into(), &main_cx.cx);
         for cx in [main_cx, &mut settings_cx] {

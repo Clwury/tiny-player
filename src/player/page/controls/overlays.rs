@@ -49,7 +49,7 @@ impl PlaybackPage {
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_scroll_wheel(cx.listener(Self::handle_surface_scroll_wheel))
+            .on_scroll(cx.listener(Self::handle_surface_scroll))
             .children(self.render_download_speed(cx))
             .child(self.render_overlay_button(
                 "playback-keyboard-button",
@@ -168,7 +168,7 @@ pub(super) fn playback_overlay_container(
         .text_color(rgb(0xffffff))
         // Only scrollable content owns the wheel, including at its boundaries.
         // Fitting overlays let the playback surface adjust volume.
-        .on_scroll_wheel(move |_, _, cx| {
+        .on_scroll(move |_, _, cx| {
             if scroll.max_offset().y > px(0.0) {
                 cx.stop_propagation();
             }

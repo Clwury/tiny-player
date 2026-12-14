@@ -221,6 +221,7 @@ mod tests {
         app.update(main_cx, |app, cx| {
             app.open_settings_window_with_mode(SettingsDialogMode::Development, cx)
         });
+        main_cx.run_until_parked();
         let settings_window = app.read_with(main_cx, |app, _| app.settings_window.unwrap());
         let cx = &mut VisualTestContext::from_window(settings_window.into(), &main_cx.cx);
         cx.simulate_resize(size(px(960.0), px(680.0)));
@@ -230,6 +231,7 @@ mod tests {
         app.update(main_cx, |app, cx| {
             app.open_settings_window_with_mode(SettingsDialogMode::Development, cx)
         });
+        main_cx.run_until_parked();
         assert_eq!(
             app.read_with(main_cx, |app, _| app.settings_window),
             Some(settings_window)
@@ -290,6 +292,7 @@ mod tests {
         app.update(cx, |app, cx| {
             app.open_settings_window_with_mode(SettingsDialogMode::Development, cx)
         });
+        cx.run_until_parked();
         assert_eq!(cx.windows().len(), 2);
         let reopened = app.read_with(cx, |app, _| app.settings_window.unwrap());
         assert_ne!(reopened, settings_window);
@@ -345,6 +348,7 @@ mod tests {
         app.update(main_cx, |app, cx| {
             app.open_settings_window_with_mode(SettingsDialogMode::User, cx)
         });
+        main_cx.run_until_parked();
         let handle = app.read_with(main_cx, |app, _| app.settings_window.unwrap());
         let cx = &mut VisualTestContext::from_window(handle.into(), &main_cx.cx);
         cx.simulate_resize(size(px(960.0), px(680.0)));
@@ -355,6 +359,7 @@ mod tests {
         app.update(cx, |app, cx| {
             app.open_settings_window_with_mode(SettingsDialogMode::User, cx)
         });
+        cx.run_until_parked();
         assert_eq!(
             app.read_with(cx, |app, _| app.settings_window),
             Some(handle)
@@ -422,6 +427,7 @@ mod tests {
 
         for mode in [SettingsDialogMode::Development, SettingsDialogMode::User] {
             app.update(cx, |app, cx| app.open_settings_window_with_mode(mode, cx));
+            cx.run_until_parked();
             let reopened = app.read_with(cx, |app, _| app.settings_window.unwrap());
             reopened
                 .read_with(cx, |window, cx| {
@@ -494,6 +500,7 @@ mod tests {
             app.cache.playback.cache_secs = 42.5;
             app.schedule_cache_save("自动保存设置失败", cx);
         });
+        cx.run_until_parked();
         assert_eq!(cx.windows().len(), 2);
         assert!(!path.exists());
         drop(app);

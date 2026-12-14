@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use gpui::{
     AppContext as _, Bounds, Context, DragMoveEvent, EventEmitter, FocusHandle, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollWheelEvent, SharedString,
+    ParentElement, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, SharedString,
     StatefulInteractiveElement, Styled, Window, canvas, deferred, div, prelude::*, px, relative,
     rgb, rgba, svg,
 };

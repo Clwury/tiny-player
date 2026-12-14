@@ -50,11 +50,12 @@ fn set_track_choices(
 
 fn scroll_menu(cx: &mut VisualTestContext, position: Point<Pixels>, lines: f32) {
     cx.simulate_mouse_move(position, None, Modifiers::default());
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position,
         delta: ScrollDelta::Lines(point(0.0, lines)),
         modifiers: Modifiers::default(),
         touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
 }

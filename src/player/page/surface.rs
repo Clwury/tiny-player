@@ -48,9 +48,9 @@ impl PlaybackPage {
         }
     }
 
-    pub(super) fn handle_surface_scroll_wheel(
+    pub(super) fn handle_surface_scroll(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -171,7 +171,7 @@ impl PlaybackPage {
                 cx.listener(Self::handle_surface_right_mouse_down),
             )
             .on_mouse_move(cx.listener(Self::handle_surface_mouse_move))
-            .on_scroll_wheel(cx.listener(Self::handle_surface_scroll_wheel))
+            .on_scroll(cx.listener(Self::handle_surface_scroll))
             .child(drag_observer)
     }
 }

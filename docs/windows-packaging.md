@@ -6,7 +6,7 @@
 
 ## 构建条件
 
-- Windows x64，Rust MSVC 工具链（本次使用 1.98.1）。
+- Windows x64，Rust MSVC 工具链 1.100 或更高版本（CI 使用 1.100.0）。
 - Visual Studio 2022 C++ x64 工具或 Build Tools，Windows SDK（本次为 10.0.26100.0）。
   SDK 的 `rc.exe` 和 `fxc.exe` 分别用于应用资源和 GPUI release shader。
 - **64 位 Python 3.12**。工具依赖使用锁定的 CPython 3.12 wheel。

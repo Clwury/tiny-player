@@ -296,36 +296,42 @@ fn assert_cover_progress_bounds(cx: &mut gpui::TestAppContext, detail_episode: b
                     let quads = window.painted_quads();
                     let cover = quads
                         .iter()
-                        .find(|quad| quad.background == theme.input_background.into())
-                        .expect("cover background is painted");
-                    let track = quads
-                        .iter()
-                        .find(|quad| quad.background == theme.background.opacity(0.72).into());
-                    let progress = quads
-                        .iter()
-                        .find(|quad| quad.background == theme.input_border_focused.into());
-
-                    assert_eq!(track.is_some(), fraction.is_some());
-                    assert_eq!(
-                        progress.is_some(),
-                        fraction.is_some_and(|value| value > 0.0)
-                    );
-                    for (quad, width) in
-                        track
-                            .map(|quad| (quad, visible_width))
-                            .into_iter()
-                            .chain(progress.map(|quad| {
-                                let width = cover_width * fraction.unwrap().clamp(0.0, 1.0);
-                                (quad, width.min(visible_width))
-                            }))
-                    {
-                        assert_eq!(quad.bounds, cover.bounds);
-                        assert_eq!(quad.corner_radii, cover.corner_radii);
-                        let mask = quad.content_mask.bounds;
-                        assert_eq!(mask.left(), cover.bounds.left());
-                        assert_eq!(mask.bottom(), cover.bounds.bottom());
-                        assert_eq!(mask.size.width, ScaledPixels(width * window.scale_factor()));
-                        assert_eq!(mask.size.height, ScaledPixels(4.0 * window.scale_factor()));
+                        .find(|quad| {
+                            quad.background == theme.input_background.into()
+                                && quad.corner_radii.bottom_left > ScaledPixels(0.0)
+                        })
+                        .expect("rounded cover background is painted");
+                    let progress_width = fraction
+                        .filter(|value| *value > 0.0)
+                        .map(|value| (cover_width * value.min(1.0)).min(visible_width));
+                    for (color, width) in [
+                        (
+                            theme.background.opacity(0.72),
+                            fraction.map(|_| visible_width),
+                        ),
+                        (theme.input_border_focused, progress_width),
+                    ] {
+                        let parts = quads
+                            .iter()
+                            .filter(|quad| quad.background == color.into())
+                            .collect::<Vec<_>>();
+                        let Some(width) = width else {
+                            assert!(parts.is_empty());
+                            continue;
+                        };
+                        let scale = window.scale_factor();
+                        let height = ScaledPixels(4.0 * scale);
+                        let strip = Bounds::new(
+                            point(cover.bounds.left(), cover.bounds.bottom() - height),
+                            size(ScaledPixels(width * scale), height),
+                        );
+                        crate::ui::paint::assert_quad_coverage(&parts, strip);
+                        for part in parts {
+                            assert_eq!(part.bounds, cover.bounds);
+                            if part.content_mask.bounds.bottom() == cover.bounds.bottom() {
+                                assert_eq!(part.corner_radii, cover.corner_radii);
+                            }
+                        }
                     }
                 });
             }

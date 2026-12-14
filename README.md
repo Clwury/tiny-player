@@ -113,7 +113,7 @@ For **Windows 10 22H2 / Windows 11 x64 (64-bit Intel/AMD)**. Download `tiny-play
 
 Extract the complete `tiny-player-<version>-windows-x86_64.zip` archive (`<version>` is the downloaded bundle's version) and double-click `tiny-player.exe`. Keep the entire directory together when moving the application, including its DLLs and `share/` resources. Settings and caches are stored in your Windows user profile.
 
-Building the bundle requires the Rust MSVC toolchain, Visual Studio 2022 C++ x64 Build Tools, the Windows SDK, and 64-bit Python 3.12. Run the following in PowerShell from the repository root:
+Building the bundle requires the Rust MSVC toolchain (1.100 or later), Visual Studio 2022 C++ x64 Build Tools, the Windows SDK, and 64-bit Python 3.12. Run the following in PowerShell from the repository root:
 
 ```powershell
 .\scripts\package-windows.ps1
@@ -137,7 +137,7 @@ audit, and migration record are kept under `docs/refactors/application-ui-busine
 
 After cloning the repository, prepare the following dependencies for Linux development:
 
-- Stable Rust, C/C++ build tools, Clang/libclang, and pkg-config.
+- Stable Rust 1.100 or later, C/C++ build tools, Clang/libclang, and pkg-config.
 - FFmpeg 8.1 or 9.x, libplacebo 7.x, and their development headers.
 - Vulkan headers, a loader, and a GPU driver, along with ALSA, Wayland/X11, and other dependencies listed in [PKGBUILD](PKGBUILD).
 
@@ -270,7 +270,7 @@ This project is licensed under the **GNU General Public License v3.0 or later (G
 
 Thanks to the following projects and applications for their foundations, implementation references, and design inspiration:
 
-- [Zed / GPUI](https://github.com/zed-industries/zed)
+- [Zed](https://github.com/zed-industries/zed) / [GPUI](https://github.com/zed-industries/gpui)
 - [gpui-kit](https://github.com/longbridge/gpui-kit)
 - [Tsukimi](https://github.com/tsukinaha/tsukimi)
 - [mpv](https://github.com/mpv-player/mpv)

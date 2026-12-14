@@ -289,11 +289,12 @@ fn native_surface_suppresses_system_menu_and_preserves_volume_scroll(cx: &mut Te
     }
 
     let initial_volume = page.read_with(cx, |page, _| page.session.controls_view().volume.level);
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: video,
         delta: ScrollDelta::Lines(point(0.0, -3.0)),
         modifiers: Modifiers::default(),
         touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     let actual_volume = page.read_with(cx, |page, _| page.session.controls_view().volume.level);
     assert!((actual_volume - (initial_volume - PLAYBACK_VOLUME_STEP)).abs() < f32::EPSILON);
@@ -345,11 +346,12 @@ fn control_panel_background_closes_track_menus_without_playback_side_effects(
                         Some(kind)
                     );
                     cx.simulate_mouse_move(point, None, Modifiers::default());
-                    cx.simulate_event(ScrollWheelEvent {
+                    cx.simulate_event(ScrollEvent {
                         position: point,
                         delta: ScrollDelta::Lines(gpui::point(0.0, -3.0)),
                         modifiers: Modifiers::default(),
                         touch_phase: gpui::TouchPhase::Moved,
+                        source: gpui::ScrollSource::Pointer,
                     });
                     assert_eq!(
                         page.read_with(cx, |page, _| page.presentation.track_select_open),
@@ -524,11 +526,12 @@ fn track_menus_show_metadata_below_labels_and_scroll_to_select_last_track(cx: &m
             }
 
             cx.simulate_mouse_move(menu.center(), None, Modifiers::default());
-            cx.simulate_event(ScrollWheelEvent {
+            cx.simulate_event(ScrollEvent {
                 position: menu.center(),
                 delta: ScrollDelta::Lines(point(0.0, -24.0)),
                 modifiers: Modifiers::default(),
                 touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
             });
             cx.run_until_parked();
             let last = cx.debug_bounds("playback-track-option-7").unwrap();

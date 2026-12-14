@@ -20,14 +20,6 @@ impl<F> VisibleRow<F> {
     }
 }
 
-impl<F: FnOnce(&mut Window, &mut App) -> AnyElement + 'static> IntoElement for VisibleRow<F> {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl<F: FnOnce(&mut Window, &mut App) -> AnyElement + 'static> Element for VisibleRow<F> {
     type RequestLayoutState = ();
     type PrepaintState = Option<AnyElement>;

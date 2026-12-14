@@ -65,8 +65,8 @@ jobs:
           printf 'tag=%s\ncommit=%s\n' "$tag" "$commit" >> "$GITHUB_OUTPUT"
       - name: Install Rust
         run: |
-          rustup toolchain install 1.97.0 --profile minimal --component rustfmt
-          rustup default 1.97.0
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt
+          rustup default 1.100.0
       - name: Cache Cargo sources
         uses: actions/cache@v6
         with:
@@ -179,9 +179,9 @@ jobs:
           architecture: x64
       - name: Install Rust MSVC
         run: |
-          rustup toolchain install 1.98.1-x86_64-pc-windows-msvc --profile minimal --component clippy
+          rustup toolchain install 1.100.0-x86_64-pc-windows-msvc --profile minimal --component clippy
           if ($LASTEXITCODE -ne 0) { throw 'Rust installation failed.' }
-          rustup default 1.98.1-x86_64-pc-windows-msvc
+          rustup default 1.100.0-x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain selection failed.' }
       - name: Download and verify FFmpeg LGPL shared build for the selected branch
         id: ffmpeg
@@ -200,8 +200,8 @@ jobs:
             target/debug
             target/release
             target/x86_64-pc-windows-msvc
-          key: windows-msvc-1.98.1-${{ hashFiles('packaging/windows/native-lock.json', 'packaging/windows/cargo.toml', 'packaging/windows/prepare.py', 'crates/tiny-playback/build.rs') }}-${{ steps.ffmpeg.outputs.sha256 }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: windows-msvc-1.98.1-${{ hashFiles('packaging/windows/native-lock.json', 'packaging/windows/cargo.toml', 'packaging/windows/prepare.py', 'crates/tiny-playback/build.rs') }}-${{ steps.ffmpeg.outputs.sha256 }}-
+          key: windows-msvc-1.100.0-${{ hashFiles('packaging/windows/native-lock.json', 'packaging/windows/cargo.toml', 'packaging/windows/prepare.py', 'crates/tiny-playback/build.rs') }}-${{ steps.ffmpeg.outputs.sha256 }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: windows-msvc-1.100.0-${{ hashFiles('packaging/windows/native-lock.json', 'packaging/windows/cargo.toml', 'packaging/windows/prepare.py', 'crates/tiny-playback/build.rs') }}-${{ steps.ffmpeg.outputs.sha256 }}-
       - name: Run Windows tests and Clippy
         run: |
           ./scripts/package-windows.ps1 -Mode Test

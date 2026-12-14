@@ -31,6 +31,9 @@ impl TinyApp {
         mode: SettingsDialogMode,
         cx: &mut Context<Self>,
     ) {
+        if self.opening_settings_window {
+            return;
+        }
         if let Some(handle) = self.settings_window.take()
             && handle
                 .update(cx, |_, window, _| window.activate_window())
@@ -80,14 +83,35 @@ impl TinyApp {
         let minimum_size = size(px(900.0), px(600.0));
         let bounds = Bounds::centered(None, initial_size, cx);
         let title = crate::i18n::tr(mode.title(), cx);
-        match cx.open_window(app_window_options(title, bounds, minimum_size), |_, cx| {
-            cx.new(|_| SettingsWindow { settings })
-        }) {
-            Ok(window) => self.settings_window = Some(window),
-            Err(error) => {
-                self.push_app_error_notification(format!("打开设置窗口失败：{error}"), cx)
+        let options = app_window_options(title, bounds, minimum_size);
+        self.opening_settings_window = true;
+        cx.spawn(async move |app, cx| {
+            if app.upgrade().is_none() {
+                return;
             }
-        }
+            let result = cx
+                .open_window(options, |_, cx| cx.new(|_| SettingsWindow { settings }))
+                .await;
+            // The main window can close while GPUI is creating the settings window.
+            let Some(app) = app.upgrade() else {
+                if let Ok(handle) = result {
+                    handle
+                        .update(cx, |_, window, _| window.remove_window())
+                        .ok();
+                }
+                return;
+            };
+            app.update(cx, |app, cx| {
+                app.opening_settings_window = false;
+                match result {
+                    Ok(handle) => app.settings_window = handle.read(cx).ok().map(|_| handle),
+                    Err(error) => {
+                        app.push_app_error_notification(format!("打开设置窗口失败：{error}"), cx)
+                    }
+                }
+            });
+        })
+        .detach();
         if let Some(error_prefix) = self.persistence.pending_settings_error_prefix() {
             self.schedule_cache_save(error_prefix, cx);
         }
@@ -143,8 +167,32 @@ impl Render for SettingsWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{player::PlaybackCacheConfig, theme::ColorTheme};
+    use crate::{player::PlaybackCacheConfig, storage::ServerCache, theme::ColorTheme};
     use gpui::{ScaledPixels, TestAppContext};
+
+    #[gpui::test]
+    fn consecutive_requests_open_only_one_settings_window(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (app, cx) = cx.add_window_view(|_, cx| TinyApp::new(ServerCache::empty(), None, cx));
+        app.update(cx, |app, cx| {
+            app.open_settings_window(cx);
+            app.open_settings_window(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2);
+        assert!(app.read_with(cx, |app, _| app.settings_window.is_some()));
+    }
+
+    #[gpui::test]
+    fn closing_main_window_while_settings_is_opening_leaves_no_window(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let (app, cx) = cx.add_window_view(|_, cx| TinyApp::new(ServerCache::empty(), None, cx));
+        app.update(cx, |app, cx| app.open_settings_window(cx));
+        drop(app);
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+    }
 
     #[gpui::test]
     fn settings_window_bottom_corners_are_not_covered_by_content_backgrounds(

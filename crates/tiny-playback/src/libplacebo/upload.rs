@@ -200,7 +200,9 @@ impl LibplaceboToneMapper {
                 return Err(anyhow!("libplacebo Vulkan 多平面纹理缺少子平面"));
             }
 
-            for plane_index in 0..expected_plane_count {
+            for (plane_index, destination) in
+                frame.planes[..expected_plane_count].iter_mut().enumerate()
+            {
                 let plane_texture = unsafe { (*texture).planes[plane_index] };
                 if plane_texture.is_null() {
                     return Err(anyhow!("libplacebo Vulkan 多平面纹理子平面为空"));
@@ -218,7 +220,7 @@ impl LibplaceboToneMapper {
                 out_plane.components = i32::try_from(layout.components)
                     .map_err(|_| anyhow!("video frame has too many components"))?;
                 out_plane.component_mapping = layout.component_map;
-                frame.planes[plane_index] = out_plane;
+                *destination = out_plane;
             }
             wrapped_vulkan_planes.push(wrapped_plane);
         } else {
@@ -296,9 +298,7 @@ impl LibplaceboToneMapper {
             i32::try_from(layout.width).map_err(|_| anyhow!("video frame is too wide"))?;
         plane_data.height =
             i32::try_from(layout.height).map_err(|_| anyhow!("video frame is too tall"))?;
-        for component in 0..layout.components {
-            plane_data.component_size[component] = input.format.component_size();
-        }
+        plane_data.component_size[..layout.components].fill(input.format.component_size());
         plane_data.component_map = layout.component_map;
         plane_data.pixel_stride = layout.pixel_stride;
         plane_data.row_stride = stride;
