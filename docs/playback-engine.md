@@ -24,7 +24,7 @@
 检查，外部集成测试和编译失败文档测试验证接口可用性与封装。
 
 引擎的普通、构建和测试依赖均不包含 GPUI，也不直接依赖 `image`。
-轨道标签使用 `String`，图像接口只包含像素与尺寸，不依赖应用窗口、主题、
+轨道标签使用 `String`，图像接口提供 CPU 像素或外部纹理租约，不依赖应用窗口、主题、
 Emby 客户端或用户配置存储。
 线程、队列、背压、会话代次与帧生命周期保持原来的实现；应用的
 `ShutdownOrder` 仍先释放 presenter，再释放 backend。
@@ -108,7 +108,7 @@ Linux 新增显式 `HardwareDecodeMode::ForceVaapi`（配置值 `force_vaapi`）
 在解码 worker 接收输出时立即执行 `av_hwframe_transfer_data`，并复制帧属性及 side data。
 异步队列只保留 CPU 帧，不长期占用 VA-API surface；surface 额外预留为 6 帧。
 回传显式保留源像素格式，P010 不经过 8 位中间帧；不支持的格式明确报错。
-转换结果沿用 `RawVideo`、libplacebo 与 BGRA 输出，不导入 DMA-BUF，也不共享解码设备。
+转换结果沿用 `RawVideo` 和 libplacebo。输入端没有共享解码设备，输出端仍可使用 DMA-BUF。
 强制格式协商不接受软件输出；HEVC 有界恢复保留 VA-API 后端，重开后直接重放，
 无需等待 Vulkan 解码设备预热。强制模式失败时不回退软件，开发 Auto 将 VA-API 回传作为独立候选。
 播放信息通过 `PlaybackVideoInfo::hardware_decode_backend` 上报解码器使用的后端，
@@ -118,16 +118,12 @@ Linux 新增显式 `HardwareDecodeMode::ForceVaapi`（配置值 `force_vaapi`）
 Linux 性能路径 `HardwareDecodeMode::ForceVaapiVulkan`（配置值 `force_vaapi_vulkan`）
 由 `TINY_HWDEC=vaapi-vulkan` 或“强制 VA-API（映射 Vulkan）”选择：
 
-- 从 VA-API 设备派生 Vulkan 设备，关闭 multiplane 格式选择，使派生上下文的平面格式匹配 VA 导出的 DRM 分层图像。派生设备用于现有 libplacebo 设备导入及预热。
-- 按源 `AVHWFramesContext` 身份缓存派生帧上下文；源池变化时替换，旧队列帧仍保留自身引用。两次 `av_hwframe_map(READ | DIRECT)` 显式执行 VA-API → DRM PRIME → Vulkan，经 DMA-BUF 导入 NV12/P010，不执行原始 YUV 帧下载。显式导出 DRM 避免 FFmpeg VA-API `map_from` 将 Vulkan 目标误派发到内存映射并返回 EINVAL。
-- FFmpeg 处理 VA surface 完成同步、DMA-BUF modifier、外部内存及队列所有权，并在映射 AVFrame 中保留源 VA surface。渲染继续使用现有 FFmpeg 队列锁与 timeline semaphore 交接。直接映射接口及生命周期遵循 [FFmpeg hwcontext 文档](https://ffmpeg.org/doxygen/trunk/hwcontext_8h.html)。
-- 映射的 VkImage 尺寸使用导入帧尺寸，usage 使用 READ 映射实际创建的 SAMPLED/TRANSFER_SRC 位，而不是派生池的默认能力。映射图像逐帧释放，禁用跨帧纹理包装缓存，并在解映射前完成 libplacebo 对图像和信号量的引用。
+- 从 VA-API 设备派生 Vulkan 设备并预热 libplacebo。通过 FFmpeg 的 `READ | DIRECT` 将 VA surface 映射为 DRM PRIME，保留 AVFrame 引用。
+- [输入适配器](../crates/tiny-playback/src/libplacebo/dmabuf.rs) 检查 NV12/P010 的平面格式、对象、偏移、行跨度及 modifier。线性平面还检查最后一行能否放入对象。libplacebo 逐平面导入，完成读取后才能归还 VA surface。
 - 队列持有 GPU 帧及 VA surface；映射 AVFrame 附带引用计数租约，跨解码、准备、调度、呈现队列和渲染器统计实际存活映射。达到 8 帧后暂停送包，释放最后一个引用后恢复；控制命令不受此背压阻止。额外 surface 预留为 16，使用单解码线程，为 DPB、最多 4 个已送包和异步输出留出空间，兼容 NVIDIA VA-API 的 32 个解码 picture 限制；回传模式仍为 6。HEVC 重开保持 GPU 映射模式，并等待派生 Vulkan 设备预热后重放。
-- 需要 `VK_KHR_external_memory_fd`、`VK_EXT_external_memory_dma_buf`、`VK_EXT_image_drm_format_modifier`、`VK_KHR_external_semaphore_fd`。设备派生、映射或直接渲染失败在强制模式下明确报错，不隐式回传内存；可在开发设置手动选择回传模式。Auto 按对应策略继续下一候选。
+- 直接映射需要 `VK_KHR_external_memory_fd`、`VK_EXT_external_memory_dma_buf` 和 `VK_EXT_image_drm_format_modifier`。强制模式沿用原有的解码错误策略。输出共享失败只影响显示方式。
 
-该路径消除的是解码到渲染之间的 YUV CPU 往返；输出仍经 BGRA 回读交给 GPUI，
-不表示显示链路已实现端到端零拷贝。FFmpeg 的 VA surface 同步和当前呈现接口仍包含等待，
-实际收益需在目标 GPU 上对比播放日志、CPU 占用和帧时间。
+输入、输出分别协商。Linux 窗口在支持时通过 [DMA-BUF 输出池](gpui-video-dmabuf.md) 采样 libplacebo 的最终 BGRA8。直接映射与 GPU 输出同时成功时，应用无需将整帧视频像素下载到 CPU。VA surface 同步、色调映射、GPU 合成和显示仍有开销。
 
 真机检查需要 FFmpeg 的 VA-API 支持、系统 VA-API 驱动、DRM render node 访问权限及
 可用的 Vulkan 渲染设备：
@@ -170,7 +166,7 @@ FFmpeg 创建的 Vulkan 设备通过 `VulkanDecodeDevice` 保留 `queue_flags`�
 在首次 `vkQueueSubmit2` 时崩溃。
 
 Linux 本地开发可先运行 `python3 -B scripts/prepare-linux.py`，在 `target/linux-native/`
-准备与发布包相同的 libplacebo 修复快照，并生成本机 Cargo 环境配置；随后普通
+准备与发布包相同的 libplacebo v7.387.0，并生成本机 Cargo 环境配置。随后普通
 `cargo run --locked` 和测试命令都会使用匹配的头文件及运行库。脚本不替换系统库，
 也不覆盖其他工具生成的 Cargo 配置。重新准备前若已有自定义配置，需自行合并对应库路径。
 预热及渲染完成日志包含 `succeeded`，任务完成或首帧入队均不代表图像渲染成功。
@@ -178,7 +174,7 @@ Linux 本地开发可先运行 `python3 -B scripts/prepare-linux.py`，在 `targ
 构建按头文件字段探测能力，兼容发行版回移补丁：FFmpeg 8.1 没有 `queue_flags`，使用零值；
 libplacebo API 365 开始提供 `pl_vulkan_queue.flags`。旧 libplacebo 遇到非零创建 flags 时，
 在调用设备导入前返回明确错误，由现有播放流程回退或报错，不进入不安全的队列提交。
-Linux 预编译包使用同时包含取队列及导入 flags 修复的固定源码快照，Windows 旧库仍可编译。
+Linux 与 Windows 发布包均使用包含取队列及导入 flags 修复的稳定版 v7.387.0。
 
 无 GPU 的默认测试检查创建 flags 与能力位的区别、全部队列与 graphics 回退的 flags 保留，
 以及旧 libplacebo 的导入前拒绝。以下显式测试需要 FFmpeg 9、支持内部同步队列的 GPU/驱动
@@ -192,6 +188,12 @@ cargo test -p tiny-playback --locked vulkan_import_renders_internally_synchroniz
 它不能替代真实 GPU 上的桌面播放验收。
 
 ## 图像与应用适配
+
+窗口使用 `VideoPresenter::render_frame` 和 `VideoDestination`。返回的 `PresentedFrame` 可以是 BGRA 图像、Linux DMA-BUF 帧或 Windows 共享纹理帧。
+[Linux 适配器](../src/player/image_resources/dmabuf.rs) 将引擎导出的 DMA-BUF 和时间线 FD 导入 GPUI。
+[Windows 适配器](../src/player/image_resources/win32.rs) 由 GPUI 分配 D3D11 纹理和栅栏，再由引擎将两枚 NT 句柄导入 Vulkan。
+两种路径共用三槽输出池和场景帧引用，每个槽位只在创建时传递句柄。播放线程须先取得独占引用，再等待图形队列归还资源。
+具体同步及回退条件见 [Windows 视频输出](gpui-video-win32.md) 和 [Linux 视频输出](gpui-video-dmabuf.md)。播放信息的 `Video Path` 和 `Rendered` 来自 `VideoPresenterSnapshot.output`。
 
 `VideoPresenter::render_if_needed` 返回 `Option<BgraImage>`。图像拥有紧密排列、
 自上而下的 BGRA8 字节，alpha 为非预乘形式；构造时校验非零尺寸、溢出和字节长度。

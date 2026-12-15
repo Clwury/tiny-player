@@ -230,7 +230,12 @@ fn video_fields_match_mpv_hdr_names_and_grouping() {
 }
 
 #[test]
-fn vaapi_copyback_is_reported_separately_from_vulkan_rendering() {
+fn cpu_input_is_reported_separately_from_shared_gpu_output() {
+    let backend = if cfg!(target_os = "windows") {
+        "D3D11"
+    } else {
+        "DMA-BUF"
+    };
     let mut info = video_info();
     info.hardware_decode_backend = Some(HardwareDecodeBackend::Vaapi);
     let video = lines(playback_video_detail_section(Some(&info)).unwrap());
@@ -241,6 +246,18 @@ fn vaapi_copyback_is_reported_separately_from_vulkan_rendering() {
     let display = lines(playback_display_detail_section(
         info.size,
         VideoPresenterSnapshot {
+            output: tiny_playback::VideoOutputStats {
+                last_input: Some("CPU YUV"),
+                last_output: Some(backend),
+                dma_buf_frames: 8,
+                dma_buf_imports: 3,
+                #[cfg(target_os = "windows")]
+                win32_frames: 8,
+                #[cfg(target_os = "windows")]
+                win32_imports: 3,
+                bgra_frames: 1,
+                bgra_bytes: 1_048_576,
+            },
             queued: 0,
             queue_capacity: 1,
             rendering: false,
@@ -253,6 +270,16 @@ fn vaapi_copyback_is_reported_separately_from_vulkan_rendering() {
         },
     ));
     assert_eq!(display[0], "Display:  gpui    Context:  vulkan");
+    assert!(
+        display
+            .iter()
+            .any(|line| line.contains(&format!("CPU YUV → {backend}")))
+    );
+    assert!(
+        display
+            .iter()
+            .any(|line| line.contains(&format!("8 {backend} (3 imports), 1 CPU (1.0 MiB)")))
+    );
 }
 
 #[test]

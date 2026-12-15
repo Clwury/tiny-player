@@ -1,10 +1,43 @@
 //! GPUI image ownership and caching at the application/engine boundary.
 
+#[cfg(target_os = "linux")]
+mod dmabuf;
+#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+mod shared_tests;
+#[cfg(target_os = "windows")]
+mod win32;
+
 use std::sync::Arc;
 
 use gpui::{App, RenderImage, Window};
 use image::{Frame, RgbaImage};
 use tiny_playback::{BackendSubtitleCue, BgraImage, SharedBgraImage};
+
+pub(super) fn video_destination(window: &Window) -> tiny_playback::VideoDestination {
+    #[cfg(target_os = "linux")]
+    if let Some(destination) = dmabuf::destination(window.sprite_atlas()) {
+        return destination;
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(destination) = win32::destination(window.sprite_atlas()) {
+        return destination;
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let _ = window;
+    tiny_playback::VideoDestination::default()
+}
+
+pub(super) fn presented_image(
+    frame: tiny_playback::PresentedFrame,
+) -> anyhow::Result<Arc<RenderImage>> {
+    match frame {
+        tiny_playback::PresentedFrame::Bgra(image) => Ok(render_image(image)),
+        #[cfg(target_os = "linux")]
+        tiny_playback::PresentedFrame::DmaBuf(frame) => dmabuf::image(frame),
+        #[cfg(target_os = "windows")]
+        tiny_playback::PresentedFrame::Win32(frame) => win32::image(frame),
+    }
+}
 
 /// Transfer a validated video buffer into GPUI without copying its pixels.
 pub(super) fn render_image(image: BgraImage) -> Arc<RenderImage> {
@@ -16,6 +49,11 @@ pub(super) fn render_image(image: BgraImage) -> Arc<RenderImage> {
 }
 
 pub(super) fn defer_drop_frame(frame: Arc<RenderImage>, window: &mut Window) {
+    // GPUI retains leases directly in every scene, including paint replays.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    if frame.is_external() {
+        return;
+    }
     window.on_next_frame(move |window, _| {
         window.on_next_frame(move |window, cx| {
             cx.drop_image(frame, Some(window));

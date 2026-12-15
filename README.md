@@ -35,7 +35,11 @@ The Linux prebuilt bundle includes FFmpeg, libplacebo, and selected dependencies
 The Windows portable bundle includes multimedia dependencies and a Vulkan loader. The system must provide the GPU's Vulkan driver. Running the portable bundle does not require Rust, Python, Visual Studio, or a separate FFmpeg installation.
 
 The Linux bundle also requires host `libva.so.2`, `libva-drm.so.2`, and `libdrm.so.2` compatible with Ubuntu 24.04 or later. VA-API needs a compatible host driver and device access; optionally set `TINY_VAAPI_DEVICE=/dev/dri/renderD128`. User Auto tries Vulkan first on Linux NVIDIA GPUs and VA-API mapping first on other Linux GPUs, followed by the other GPU path and software decoding. Development settings retain **Force VA-API (copyback)** and include copyback before software in their Auto policy; `TINY_HWDEC=vaapi` and `auto-copy` select these development modes. Windows retains Vulkan followed by software. See [decoder settings](docs/settings.md) and [hardware verification](docs/playback-engine.md).
-For the GPU performance path, select **Force VA-API (map to Vulkan)** or use `TINY_HWDEC=vaapi-vulkan`. This imports NV12/P010 through DMA-BUF without downloading the decoded YUV frame. It requires Vulkan external memory, DRM modifiers and synchronization support; forced-mode failures are reported, and copyback remains selectable in development settings. Final BGRA output still returns to CPU memory for GPUI.
+For the GPU performance path, select **Force VA-API (map to Vulkan)** or use `TINY_HWDEC=vaapi-vulkan`. This imports NV12/P010 through DMA-BUF without downloading the decoded YUV frame. It requires Vulkan external memory, DRM modifiers and synchronization support; forced-mode failures are reported, and copyback remains selectable in development settings.
+
+On Linux, GPUI automatically tries to sample libplacebo’s BGRA8 output via DMA-BUF. The window and renderer must use the same GPU and Vulkan driver with compatible external memory and timeline semaphores. Check **Display → Video Path** in playback statistics. `DRM PRIME → DMA-BUF` and `Vulkan → DMA-BUF` avoid full-frame CPU transfers on the direct decode paths. Software decoding still uploads YUV. Incompatible devices use CPU BGRA. Set `TINY_PLAYER_DMABUF=0` before starting the app to force the original output path. See [Linux video output](docs/gpui-video-dmabuf.md).
+
+On Windows, GPUI tries to sample a shared D3D11 texture written directly by libplacebo on Vulkan. Both devices must use the same adapter and support Win32 texture and fence sharing. **Display → Video Path** shows `Vulkan → D3D11` on the direct hardware path. `CPU YUV → D3D11` still uploads decoded pixels. Incompatible devices use CPU BGRA. Set `TINY_PLAYER_D3D11_SHARED=0` before launch to disable sharing. See [Windows video output](docs/gpui-video-win32.md).
 
 On Linux, playback inhibits idle on Wayland windows whose compositor supports idle-inhibit, and independently requests session idle and sleep inhibition through `xdg-desktop-portal`. Failed session idle requests fall back to `org.freedesktop.ScreenSaver`; failed sleep requests fall back to logind. Sleep inhibition failures preserve successful idle inhibition. Session inhibition can remain effective across workspace switches; Wayland window inhibition alone depends on window visibility. If no mechanism is available, playback continues and the failure is logged. Manual locking and user-initiated sleep remain controlled by the system.
 
@@ -142,8 +146,9 @@ After cloning the repository, prepare the following dependencies for Linux devel
 - Vulkan headers, a loader, and a GPU driver, along with ALSA, Wayland/X11, and other dependencies listed in [PKGBUILD](PKGBUILD).
 
 FFmpeg 9 can create internally synchronized Vulkan queues. These require libplacebo
-API 365 with the queue import fixes. If the system provides an older libplacebo,
-prepare the same pinned snapshot as the Linux release bundle:
+API 365 or later with the queue import fixes. Both release bundles use
+[libplacebo v7.387.0](https://github.com/haasn/libplacebo/releases/tag/v7.387.0).
+To prepare that version locally on Linux, run
 
 ```sh
 python3 -B scripts/prepare-linux.py
@@ -272,6 +277,7 @@ Thanks to the following projects and applications for their foundations, impleme
 
 - [Zed](https://github.com/zed-industries/zed) / [GPUI](https://github.com/zed-industries/gpui)
 - [gpui-kit](https://github.com/longbridge/gpui-kit)
+- [Plays](https://github.com/velocityzen/Plays)
 - [Tsukimi](https://github.com/tsukinaha/tsukimi)
 - [mpv](https://github.com/mpv-player/mpv)
 - [Lenna](https://lennaapp.github.io/)

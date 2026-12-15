@@ -70,3 +70,34 @@ fn missing_dma_buf_size_is_queried_without_closing_the_exported_fd() {
     file.set_len(0).unwrap();
     assert!(dma_buf_size(file.as_raw_fd(), 0).is_err());
 }
+
+#[test]
+fn linear_dma_buf_requires_the_last_row_to_fit_without_arithmetic_overflow() {
+    let mut memory: ffi::pl_shared_mem = unsafe { mem::zeroed() };
+    memory.offset = 4;
+    memory.stride_w = 16;
+    memory.size = 4 + 16 + 12;
+    validate_plane(&memory, 12, 2).unwrap();
+    assert!(validate_plane(&memory, 17, 1).is_err());
+    assert!(validate_plane(&memory, 12, 0).is_err());
+    memory.size -= 1;
+    assert!(validate_plane(&memory, 12, 2).is_err());
+    memory.size = usize::MAX;
+    memory.stride_w = usize::MAX;
+    assert!(validate_plane(&memory, 12, 2).is_err());
+    assert!(validate_plane(&memory, 12, 3).is_err());
+}
+
+#[test]
+fn tiled_layouts_require_valid_offsets_and_pitch_without_assuming_linear_rows() {
+    let mut memory: ffi::pl_shared_mem = unsafe { mem::zeroed() };
+    memory.drm_format_mod = 1;
+    memory.stride_w = 16;
+    memory.size = 1024;
+    validate_plane(&memory, 32, 128).unwrap();
+    memory.offset = memory.size;
+    assert!(validate_plane(&memory, 32, 128).is_err());
+    memory.offset = 0;
+    memory.stride_w = 0;
+    assert!(validate_plane(&memory, 32, 128).is_err());
+}

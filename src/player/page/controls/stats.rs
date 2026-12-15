@@ -217,17 +217,37 @@ pub(super) fn playback_display_detail_section(
     display_size: RenderSize,
     presenter: VideoPresenterSnapshot,
 ) -> PlaybackDetailSection {
+    let mut rows = vec![
+        PlaybackDetailRow::new("Context", "vulkan").inline(),
+        PlaybackDetailRow::new(
+            "Dropped Frames",
+            format!("{} (output)", presenter.dropped_frames),
+        ),
+        PlaybackDetailRow::new("Resolution", format_render_size(display_size)),
+    ];
+    let stats = presenter.output;
+    if let (Some(input), Some(output)) = (stats.last_input, stats.last_output) {
+        rows.push(PlaybackDetailRow::new(
+            "Video Path",
+            format!("{input} → {output}"),
+        ));
+        #[cfg(target_os = "windows")]
+        let (backend, frames, imports) = ("D3D11", stats.win32_frames, stats.win32_imports);
+        #[cfg(not(target_os = "windows"))]
+        let (backend, frames, imports) = ("DMA-BUF", stats.dma_buf_frames, stats.dma_buf_imports);
+        rows.push(PlaybackDetailRow::new(
+            "Rendered",
+            format!(
+                "{frames} {backend} ({imports} imports), {} CPU ({:.1} MiB)",
+                stats.bgra_frames,
+                stats.bgra_bytes as f64 / 1048576.0
+            ),
+        ));
+    }
     PlaybackDetailSection {
         title: "Display",
         summary: "gpui".to_string(),
-        rows: vec![
-            PlaybackDetailRow::new("Context", "vulkan").inline(),
-            PlaybackDetailRow::new(
-                "Dropped Frames",
-                format!("{} (output)", presenter.dropped_frames),
-            ),
-            PlaybackDetailRow::new("Resolution", format_render_size(display_size)),
-        ],
+        rows,
     }
 }
 

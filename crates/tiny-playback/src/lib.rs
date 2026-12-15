@@ -1,7 +1,7 @@
 //! Playback engine shared by the application's playback page and settings.
 //!
 //! This crate owns decoding, caching, audio, scheduling and video rendering.
-//! Outputs use owned BGRA pixels and shared subtitle images. Window-system
+//! Outputs use owned BGRA pixels or leased DMA-BUF or Win32 textures. Window-system
 //! integration, Emby sessions and preference persistence belong to the caller.
 //! Native frames, GPU resources and playback queues are private implementation
 //! details; [`VideoOutput`] only connects a backend to a [`VideoPresenter`].
@@ -18,6 +18,10 @@
 
 mod backend;
 mod bitmap;
+#[cfg(target_os = "linux")]
+mod dma_buf_output;
+#[cfg(target_os = "linux")]
+pub use dma_buf_output::{DmaBufDescriptor, DmaBufFrame, DmaBufOutput, DmaBufTarget};
 mod dovi;
 mod ffmpeg_dovi;
 mod ffmpeg_vulkan;
@@ -30,6 +34,10 @@ mod test_logging;
 mod tracks;
 mod video_presenter;
 mod volume;
+#[cfg(target_os = "windows")]
+mod win32_output;
+#[cfg(target_os = "windows")]
+pub use win32_output::{Win32Allocation, Win32Frame, Win32Output, Win32Target};
 
 pub use backend::{
     BackendCommand, BackendControl, BackendDiagnostic, BackendError, BackendEvent,
@@ -44,5 +52,8 @@ pub use hardware_decode::{HardwareDecodeBackend, HardwareDecodeMode};
 pub use rate::{MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE, PlaybackRateChange, clamp_playback_rate};
 pub use render_host::frame::{PlaybackSessionId, RenderSize};
 pub use tracks::{PlaybackTrack, PlaybackTrackKind, PlaybackTrackSelection};
-pub use video_presenter::{VideoOutput, VideoPresenter, VideoPresenterSnapshot};
+pub use video_presenter::{
+    PresentedFrame, VideoDestination, VideoOutput, VideoOutputStats, VideoPresenter,
+    VideoPresenterSnapshot,
+};
 pub use volume::{PlaybackVolumeSettings, clamp_playback_volume};

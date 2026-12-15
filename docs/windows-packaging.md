@@ -28,8 +28,8 @@
 
 原生依赖由 `packaging/windows/native-lock.json` 固定 URL、版本和 SHA256：
 
-- BtbN FFmpeg 9.0 分支的 LGPL shared 构建 `n9.0.1-84-g946fcce07b`。
-- MSYS2 UCRT64 libplacebo 7.360.1-2 及匹配的 Vulkan、shaderc、色彩管理等依赖。
+- FFmpeg-Builds 9.0 分支的 [LGPL shared 月度构建](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-10-31-12-59) `n9.0.2-39-g7adfbe40dc`。
+- [MSYS2 UCRT64 libplacebo 7.387.0-1](https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-libplacebo) 及匹配的 Vulkan、shaderc、色彩管理等依赖。
 - Vulkan headers、Vulkan loader 和 SPIRV-Cross 同步到 SDK 1.4.363.0 批次
   （MSYS2 包版本 `1~1.4.363.0-1`），SPIRV-Tools 为 `3~1.4.363.0-1`。
 - libclang 18.1.1，用于项目和 ffmpeg-sys-next 的 bindgen。
@@ -97,7 +97,10 @@ dist/
 包内包含 Vulkan loader，显卡 Vulkan 驱动必须由用户系统提供。
 默认优先尝试 Vulkan 硬解，并在不可用或打开失败时回退软件解码（`TINY_HWDEC=auto`）。
 `TINY_HWDEC=off` 可强制软件解码；`TINY_HWDEC=force-vulkan` 强制 Vulkan 硬解并禁止软解回退。
-软件解码后的常见 YUV 帧也经过 libplacebo，因此不等于无 Vulkan 需求。
+软件解码后的常见 YUV 帧也经过 libplacebo，因此仍需 Vulkan。
+播放窗口默认尝试 [D3D11 与 Vulkan 共享纹理](gpui-video-win32.md)，在同一显卡上使用共享 NT 句柄和栅栏。
+播放统计显示 `Vulkan → D3D11` 时使用硬解直通。设置 `TINY_PLAYER_D3D11_SHARED=0` 可单独关闭纹理共享。
+从旧版 SDK 升级时先在线运行一次 `-Mode Prepare`，为 `libplacebo-387.dll` 重新生成导入库。
 
 打包程序递归检查 PE 的普通导入、延迟导入和转发导出，拒绝非 x64 二进制或缺失
 非系统 DLL。只有明确列出的 Windows 系统 DLL/API set 可不随包携带。

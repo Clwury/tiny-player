@@ -16,7 +16,7 @@
 | IO ports | `server/feature/gateway`、`home/gateway`、`media/gateway`、`player/reporting/gateway`、`persistence/adapter`、`images` | 返回业务结果或展示图像，不返回 Window/Context/Entity。生产适配器调用现有协议与文件编码；fake 控制成功、失败和乱序 |
 | 引擎 | `crates/tiny-playback` | FFmpeg、音频、缓存、Vulkan/libplacebo。应用依赖引擎；引擎及其已解析依赖图不得引入应用或 GPUI |
 
-图片有两类寿命。Home/剧集网络下载由 ImageController 的账号/ItemImage token 与页面执行句柄管理；封面解码和服务器图标的 GPUI Asset 由框架缓存管理。卡片 Asset 是应用缓存；picker 预览另含 session UUID，关闭时由 picker 绑定层传入 URL 清除。视频/字幕图像使用 `player/image_resources` 的现有缓存与两帧延迟 atlas 回收；这些框架适配器不承担业务状态。
+图片有两类寿命。Home/剧集网络下载由 ImageController 的账号/ItemImage token 与页面执行句柄管理；封面解码和服务器图标的 GPUI Asset 由框架缓存管理。卡片 Asset 是应用缓存；picker 预览另含 session UUID，关闭时由 picker 绑定层传入 URL 清除。CPU 视频和字幕图像使用 `player/image_resources` 的缓存与两帧延迟 atlas 回收。Linux 外部纹理由 `player/image_resources/dmabuf` 接入，Windows D3D11 共享纹理由 `player/image_resources/win32` 接入。页面及 GPUI 场景持有帧引用，最后一次 GPU 读取完成后才允许覆盖。框架适配器不承担业务状态。
 
 ## 可执行依赖检查
 

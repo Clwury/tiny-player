@@ -25,8 +25,49 @@ use super::{
     },
 };
 
+/// Video worker totals for this presenter, excluding UI and subtitle textures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VideoOutputStats {
+    pub last_input: Option<&'static str>,
+    pub last_output: Option<&'static str>,
+    pub dma_buf_frames: u64,
+    pub dma_buf_imports: u64,
+    #[cfg(target_os = "windows")]
+    pub win32_frames: u64,
+    #[cfg(target_os = "windows")]
+    pub win32_imports: u64,
+    pub bgra_frames: u64,
+    pub bgra_bytes: u64,
+}
+
+impl VideoOutputStats {
+    fn record(&mut self, input: &'static str, frame: &PresentedFrame) {
+        self.last_input = Some(input);
+        self.last_output = Some(match frame {
+            PresentedFrame::Bgra(image) => {
+                self.bgra_frames += 1;
+                self.bgra_bytes += image.bytes().len() as u64;
+                "CPU BGRA"
+            }
+            #[cfg(target_os = "linux")]
+            PresentedFrame::DmaBuf(frame) => {
+                self.dma_buf_frames += 1;
+                self.dma_buf_imports += u64::from(frame.imported);
+                "DMA-BUF"
+            }
+            #[cfg(target_os = "windows")]
+            PresentedFrame::Win32(frame) => {
+                self.win32_frames += 1;
+                self.win32_imports += u64::from(frame.imported);
+                "D3D11"
+            }
+        });
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VideoPresenterSnapshot {
+    pub output: VideoOutputStats,
     pub queued: usize,
     pub queue_capacity: usize,
     pub rendering: bool,
@@ -66,6 +107,43 @@ impl VideoOutput {
     }
 }
 
+/// Choose a presentation backend. The default uses owned BGRA images.
+#[derive(Clone, Default)]
+pub struct VideoDestination {
+    #[cfg(target_os = "linux")]
+    output: Option<Arc<dyn crate::DmaBufOutput>>,
+    #[cfg(target_os = "windows")]
+    output: Option<Arc<dyn crate::Win32Output>>,
+}
+
+#[cfg(target_os = "linux")]
+impl VideoDestination {
+    pub fn dma_buf(output: impl crate::DmaBufOutput + 'static) -> Self {
+        Self {
+            output: Some(Arc::new(output)),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl VideoDestination {
+    pub fn win32(output: impl crate::Win32Output + 'static) -> Self {
+        Self {
+            output: Some(Arc::new(output)),
+        }
+    }
+}
+
+/// A CPU image or a reference to a reusable GPU texture.
+#[derive(Debug)]
+pub enum PresentedFrame {
+    Bgra(BgraImage),
+    #[cfg(target_os = "linux")]
+    DmaBuf(crate::DmaBufFrame),
+    #[cfg(target_os = "windows")]
+    Win32(crate::Win32Frame),
+}
+
 pub struct VideoPresenter {
     vo_queue: VideoOutputQueue,
     render_worker: VideoRenderWorker,
@@ -99,7 +177,29 @@ impl VideoPresenter {
     }
 
     pub fn render_if_needed(&mut self, size: RenderSize) -> Result<Option<BgraImage>> {
+        Ok(self
+            .render_frame(size, VideoDestination::default())?
+            .and_then(|frame| match frame {
+                PresentedFrame::Bgra(image) => Some(image),
+                #[cfg(target_os = "linux")]
+                PresentedFrame::DmaBuf(_) => None,
+                #[cfg(target_os = "windows")]
+                PresentedFrame::Win32(_) => None,
+            }))
+    }
+
+    /// Request external presentation on Linux or Windows. Unsupported outputs automatically
+    /// return BGRA, including the first frame if import fails while paused.
+    pub fn render_frame(
+        &mut self,
+        size: RenderSize,
+        destination: VideoDestination,
+    ) -> Result<Option<PresentedFrame>> {
         self.sync_vo_queue_session();
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        let epoch = destination.output.as_ref().map(|output| output.epoch());
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        let _ = destination;
         let mut ready_frame = self.take_ready_frame()?;
 
         if self.render_worker.can_accept_render()
@@ -111,6 +211,8 @@ impl VideoPresenter {
                 generation: self.latest_generation,
                 frame,
                 output_size: size,
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
+                destination,
             });
             if enqueue_result != VideoRenderEnqueueResult::Queued {
                 tracing::debug!(
@@ -126,6 +228,19 @@ impl VideoPresenter {
             ready_frame = self.take_ready_frame()?;
         }
         self.update_render_backpressure();
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        if let Some((frame, _)) = &ready_frame
+            && match frame {
+                PresentedFrame::Bgra(_) => false,
+                #[cfg(target_os = "linux")]
+                PresentedFrame::DmaBuf(frame) => Some(frame.epoch) != epoch,
+                #[cfg(target_os = "windows")]
+                PresentedFrame::Win32(frame) => Some(frame.epoch) != epoch,
+            }
+        {
+            tracing::debug!("discarding frame from retired output device");
+            return Ok(None);
+        }
         Ok(ready_frame.map(|(frame, pts)| {
             if let Some(pts) = pts {
                 self.vo_queue.record_presentation(
@@ -140,7 +255,7 @@ impl VideoPresenter {
         }))
     }
 
-    fn take_ready_frame(&self) -> Result<Option<(BgraImage, Option<FramePts>)>> {
+    fn take_ready_frame(&self) -> Result<Option<(PresentedFrame, Option<FramePts>)>> {
         match self.render_worker.take_ready_frame(self.latest_generation) {
             Err(error)
                 if self.vo_queue.report_hardware_render_error(
@@ -202,6 +317,7 @@ struct VideoRenderState {
 
 #[derive(Default)]
 struct VideoRenderSlot {
+    output: VideoOutputStats,
     requests: VecDeque<VideoRenderRequest>,
     prewarm_request: Option<(VulkanPrewarmTicket, Arc<VulkanDecodeDevice>)>,
     rendering: bool,
@@ -222,16 +338,19 @@ struct VideoRenderRequest {
     generation: u64,
     frame: DecodedFrame,
     output_size: RenderSize,
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    destination: VideoDestination,
 }
 
 struct VideoRenderResult {
     generation: u64,
     pts: Option<FramePts>,
-    frame: std::result::Result<BgraImage, String>,
+    frame: std::result::Result<PresentedFrame, String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct VideoRenderWorkerSnapshot {
+    output: VideoOutputStats,
     rendering: bool,
     pending_requests: usize,
     ready_results: usize,
@@ -281,6 +400,12 @@ impl VideoRenderWorker {
                         VideoRenderWork::Render(request) => {
                             let generation = request.generation;
                             let pts = request.frame.pts;
+                            let input = match &request.frame.pixels {
+                                FramePixels::Bgra8(_) => "BGRA",
+                                FramePixels::RawVideo(_) => "CPU YUV",
+                                FramePixels::DmaBufVideo(_) => "DRM PRIME",
+                                FramePixels::VulkanVideo(_) => "Vulkan",
+                            };
                             let started = Instant::now();
                             let result = render_video_frame(
                                 &mut tone_mapper,
@@ -288,8 +413,12 @@ impl VideoRenderWorker {
                                 request,
                             )
                             .map_err(|error| error.to_string());
-                            worker_state.finish_render(started.elapsed(), pts, result.is_ok());
-                            worker_state.record_ready_result();
+                            worker_state.finish_render(
+                                started.elapsed(),
+                                pts,
+                                input,
+                                result.as_ref().ok(),
+                            );
                             if result_tx
                                 .send(VideoRenderResult {
                                     generation,
@@ -338,7 +467,7 @@ impl VideoRenderWorker {
     fn take_ready_frame(
         &self,
         latest_generation: u64,
-    ) -> Result<Option<(BgraImage, Option<FramePts>)>> {
+    ) -> Result<Option<(PresentedFrame, Option<FramePts>)>> {
         let mut ready_frame = None;
         while let Ok(result) = self.results.try_recv() {
             self.state.consume_ready_result();
@@ -389,8 +518,12 @@ impl VideoRenderWorker {
             .slot
             .lock()
             .expect("video render worker poisoned");
-        slot.requests.clear();
-        slot.prewarm_request = None;
+        let discarded = (
+            std::mem::take(&mut slot.requests),
+            slot.prewarm_request.take(),
+        );
+        drop(slot);
+        drop(discarded);
     }
 
     fn backpressure(&self) -> RenderBackpressure {
@@ -419,6 +552,7 @@ fn video_presenter_snapshot(
         vo_snapshot.blocked_on()
     };
     VideoPresenterSnapshot {
+        output: render_snapshot.output,
         queued: vo_snapshot.queued_frames,
         queue_capacity: vo_snapshot.queue_capacity,
         rendering: render_snapshot.rendering,
@@ -440,9 +574,13 @@ impl Drop for VideoRenderWorker {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             slot.shutdown = true;
-            slot.requests.clear();
-            slot.prewarm_request = None;
+            let discarded = (
+                std::mem::take(&mut slot.requests),
+                slot.prewarm_request.take(),
+            );
             self.state.ready.notify_one();
+            drop(slot);
+            drop(discarded);
         }
         // Release the slot lock before joining: an in-flight render still
         // publishes its result and drops its libplacebo/Vulkan resources.
@@ -455,7 +593,7 @@ impl Drop for VideoRenderWorker {
 impl VideoRenderState {
     fn enqueue_render(&self, request: VideoRenderRequest) -> VideoRenderEnqueueResult {
         let mut slot = self.slot.lock().expect("video render worker poisoned");
-        if slot.shutdown || slot.rendering || !slot.requests.is_empty() {
+        if slot.shutdown || slot.rendering || slot.ready_results != 0 || !slot.requests.is_empty() {
             return VideoRenderEnqueueResult::WouldBlock;
         }
 
@@ -466,7 +604,7 @@ impl VideoRenderState {
 
     fn can_accept_render(&self) -> bool {
         let slot = self.slot.lock().expect("video render worker poisoned");
-        !slot.shutdown && !slot.rendering && slot.requests.is_empty()
+        !slot.shutdown && !slot.rendering && slot.ready_results == 0 && slot.requests.is_empty()
     }
 
     fn take_work(&self) -> Option<VideoRenderWork> {
@@ -488,8 +626,21 @@ impl VideoRenderState {
         }
     }
 
-    fn finish_render(&self, render_duration: Duration, pts: Option<FramePts>, succeeded: bool) {
+    fn finish_render(
+        &self,
+        render_duration: Duration,
+        pts: Option<FramePts>,
+        input: &'static str,
+        frame: Option<&PresentedFrame>,
+    ) {
         let mut slot = self.slot.lock().expect("video render worker poisoned");
+        if let Some(frame) = frame {
+            slot.output.record(input, frame);
+        }
+        // Reserve the completed result under the same lock as the state
+        // transition. Otherwise a UI poll between finish and send can enqueue
+        // another frame and invalidate the lease about to reach the channel.
+        slot.ready_results = slot.ready_results.saturating_add(1);
         slot.rendering = false;
         slot.completed_frames = slot.completed_frames.saturating_add(1);
         slot.last_render_duration = render_duration;
@@ -506,7 +657,8 @@ impl VideoRenderState {
                 rendered_pts = ?pts.map(|pts| pts.nsecs),
                 render_ms = render_duration.as_secs_f64() * 1000.0,
                 average_render_ms = slot.average_render_duration.as_secs_f64() * 1000.0,
-                succeeded,
+                succeeded = frame.is_some(),
+                output = ?slot.output,
                 "completed video render attempt"
             );
         }
@@ -522,6 +674,7 @@ impl VideoRenderState {
         );
     }
 
+    #[cfg(test)]
     fn record_ready_result(&self) {
         let mut slot = self.slot.lock().expect("video render worker poisoned");
         slot.ready_results = slot.ready_results.saturating_add(1);
@@ -535,6 +688,7 @@ impl VideoRenderState {
     fn snapshot(&self) -> VideoRenderWorkerSnapshot {
         let slot = self.slot.lock().expect("video render worker poisoned");
         VideoRenderWorkerSnapshot {
+            output: slot.output,
             rendering: slot.rendering,
             pending_requests: slot.requests.len(),
             ready_results: slot.ready_results,
@@ -558,6 +712,48 @@ fn prewarm_vulkan_tone_mapper(
 }
 
 fn render_video_frame(
+    tone_mapper: &mut Option<LibplaceboToneMapper>,
+    vulkan_direct_fallback: &mut HashSet<VulkanDirectFallbackKey>,
+    request: VideoRenderRequest,
+) -> Result<PresentedFrame> {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    if let Some(output) = &request.destination.output {
+        let mapper = match &request.frame.pixels {
+            FramePixels::Bgra8(_) => None,
+            FramePixels::RawVideo(_) => {
+                if tone_mapper.is_none() {
+                    *tone_mapper = Some(LibplaceboToneMapper::new()?);
+                }
+                tone_mapper.as_mut()
+            }
+            FramePixels::DmaBufVideo(input) => {
+                prewarm_vulkan_tone_mapper(tone_mapper, input.device.clone())?;
+                tone_mapper.as_mut()
+            }
+            FramePixels::VulkanVideo(input)
+                if !vulkan_direct_fallback.contains(&VulkanDirectFallbackKey::new(input)) =>
+            {
+                // The existing CPU path below owns the decode fallback policy.
+                prewarm_vulkan_tone_mapper(tone_mapper, input.device.clone())
+                    .ok()
+                    .and(tone_mapper.as_mut())
+            }
+            FramePixels::VulkanVideo(_) => None,
+        };
+        if let Some(mapper) = mapper
+            && let Some(frame) =
+                mapper.render_external(&request.frame, request.output_size, output.as_ref())?
+        {
+            #[cfg(target_os = "linux")]
+            return Ok(PresentedFrame::DmaBuf(frame));
+            #[cfg(target_os = "windows")]
+            return Ok(PresentedFrame::Win32(frame));
+        }
+    }
+    render_bgra_frame(tone_mapper, vulkan_direct_fallback, request).map(PresentedFrame::Bgra)
+}
+
+fn render_bgra_frame(
     tone_mapper: &mut Option<LibplaceboToneMapper>,
     vulkan_direct_fallback: &mut HashSet<VulkanDirectFallbackKey>,
     request: VideoRenderRequest,
@@ -826,8 +1022,7 @@ mod tests {
             ));
             started_tx.send(()).unwrap();
             release_rx.recv().unwrap();
-            state.finish_render(Duration::ZERO, None, true);
-            state.record_ready_result();
+            state.finish_render(Duration::ZERO, None, "BGRA", None);
             result_tx
                 .send(VideoRenderResult {
                     generation: 1,
@@ -864,7 +1059,13 @@ mod tests {
             width: 1,
             height: 1,
         };
-        let image = render_video_frame(&mut None, &mut HashSet::new(), request).unwrap();
+        let image = match render_video_frame(&mut None, &mut HashSet::new(), request).unwrap() {
+            PresentedFrame::Bgra(image) => image,
+            #[cfg(target_os = "linux")]
+            PresentedFrame::DmaBuf(_) => panic!("unexpected GPU output"),
+            #[cfg(target_os = "windows")]
+            PresentedFrame::Win32(_) => panic!("unexpected GPU output"),
+        };
         assert_eq!(
             image.size(),
             RenderSize {
@@ -879,6 +1080,8 @@ mod tests {
 
     fn test_render_request(generation: u64) -> VideoRenderRequest {
         VideoRenderRequest {
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            destination: VideoDestination::default(),
             generation,
             frame: DecodedFrame {
                 size: RenderSize {
@@ -934,6 +1137,94 @@ mod tests {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn stale_gpu_results_release_their_lease_without_recording_presentation() {
+        #[cfg(target_os = "linux")]
+        use crate::{
+            DmaBufFrame as Frame, DmaBufTarget as NativeTarget, PresentedFrame::DmaBuf as Shared,
+        };
+        #[cfg(target_os = "windows")]
+        use crate::{
+            PresentedFrame::Win32 as Shared, Win32Frame as Frame, Win32Target as NativeTarget,
+        };
+
+        struct Target;
+        #[cfg(target_os = "windows")]
+        // SAFETY: the fake contains no GPU resources or external handles.
+        unsafe impl crate::Win32Target for Target {
+            fn last_signal(&self) -> Result<u64> {
+                unreachable!()
+            }
+
+            unsafe fn publish(&mut self, _: u64) -> Result<()> {
+                unreachable!()
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        // SAFETY: the fake contains no GPU resources or external handles.
+        unsafe impl crate::DmaBufTarget for Target {
+            fn release(&mut self, _: u64) -> Result<()> {
+                unreachable!()
+            }
+            fn acquire(&mut self, _: u64) -> Result<()> {
+                unreachable!()
+            }
+        }
+
+        let queue = VideoOutputQueue::default();
+        queue.begin_session(PlaybackSessionId(1));
+        let mut presenter = presenter_with_manual_render_worker(queue.clone());
+        let (tx, rx) = mpsc::channel();
+        presenter.render_worker.results = rx;
+        let mut target: Arc<dyn NativeTarget> = Arc::new(Target);
+        for generation in [u64::MAX, presenter.latest_generation] {
+            let frame = Frame {
+                target: target.clone(),
+                epoch: 7,
+                imported: true,
+            };
+            presenter.render_worker.state.record_ready_result();
+            tx.send(VideoRenderResult {
+                generation,
+                pts: Some(FramePts { nsecs: 9 }),
+                frame: Ok(Shared(frame)),
+            })
+            .unwrap();
+            assert!(Arc::get_mut(&mut target).is_none());
+            assert!(
+                presenter
+                    .render_if_needed(RenderSize {
+                        width: 4,
+                        height: 4
+                    })
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(Arc::get_mut(&mut target).is_some());
+            assert!(queue.snapshot().last_presentation.is_none());
+        }
+    }
+
+    #[test]
+    fn presenter_counts_completed_bgra_bytes_without_counting_failed_attempts() {
+        let state = render_state(true);
+        let frame = PresentedFrame::Bgra(BgraImage::new(vec![0; 8], 2, 1).unwrap());
+        state.finish_render(Duration::ZERO, None, "CPU YUV", Some(&frame));
+        state.finish_render(Duration::ZERO, None, "Vulkan", None);
+        assert_eq!(
+            state.snapshot().output,
+            VideoOutputStats {
+                last_input: Some("CPU YUV"),
+                last_output: Some("CPU BGRA"),
+                bgra_frames: 1,
+                bgra_bytes: 8,
+                ..Default::default()
+            }
+        );
+    }
+
     #[test]
     fn auto_render_failure_requests_backend_fallback_while_forced_mode_returns_the_error() {
         for automatic in [false, true] {
@@ -967,6 +1258,25 @@ mod tests {
                 assert!(queue.take_hardware_render_error(session).is_none());
             }
         }
+    }
+
+    #[test]
+    fn completed_frame_cannot_be_superseded_before_delivery() {
+        let state = render_state(true);
+        state.finish_render(Duration::ZERO, None, "Vulkan", None);
+        assert!(!state.snapshot().rendering);
+        assert_eq!(state.snapshot().ready_results, 1);
+        assert!(!state.can_accept_render());
+        assert_eq!(
+            state.enqueue_render(test_render_request(2)),
+            VideoRenderEnqueueResult::WouldBlock
+        );
+        state.consume_ready_result();
+        assert!(state.can_accept_render());
+        assert_eq!(
+            state.enqueue_render(test_render_request(2)),
+            VideoRenderEnqueueResult::Queued
+        );
     }
 
     #[test]
@@ -1018,7 +1328,9 @@ mod tests {
                 pts: Some(FramePts {
                     nsecs: 1_000_000_000,
                 }),
-                frame: Ok(BgraImage::new(vec![0; 8], 2, 1).unwrap()),
+                frame: Ok(PresentedFrame::Bgra(
+                    BgraImage::new(vec![0; 8], 2, 1).unwrap(),
+                )),
             })
             .unwrap();
         assert!(presenter.render_if_needed(size).unwrap().is_some());
@@ -1169,6 +1481,7 @@ mod tests {
                 },
             },
             VideoRenderWorkerSnapshot {
+                output: VideoOutputStats::default(),
                 rendering: true,
                 pending_requests: 1,
                 ready_results: 0,

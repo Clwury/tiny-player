@@ -198,22 +198,27 @@ impl VideoOutputQueue {
         let buffer_pool = state.buffer_pool.clone();
         let render_backpressure = state.render_backpressure;
         let presentation_generation = state.presentation_generation.wrapping_add(1);
-        *state = VideoOutputQueueState {
-            active_session_id: session_id,
-            presentation_generation,
-            frames: VecDeque::new(),
-            current_size: None,
-            pending_size_change: None,
-            vulkan_prewarm: None,
-            next_vulkan_prewarm_request_id: 0,
-            buffer_pool,
-            render_backpressure,
-            dropped_frames: 0,
-            presentation_sequence: 0,
-            last_presentation: None,
-            auto_hardware_fallback: false,
-            hardware_render_error: None,
-        };
+        let retired = std::mem::replace(
+            &mut *state,
+            VideoOutputQueueState {
+                active_session_id: session_id,
+                presentation_generation,
+                frames: VecDeque::new(),
+                current_size: None,
+                pending_size_change: None,
+                vulkan_prewarm: None,
+                next_vulkan_prewarm_request_id: 0,
+                buffer_pool,
+                render_backpressure,
+                dropped_frames: 0,
+                presentation_sequence: 0,
+                last_presentation: None,
+                auto_hardware_fallback: false,
+                hardware_render_error: None,
+            },
+        );
+        drop(state);
+        drop(retired);
     }
 
     /// Drops frames waiting to be rendered while leaving the renderer's currently
@@ -223,14 +228,15 @@ impl VideoOutputQueue {
         if state.active_session_id != session_id {
             return 0;
         }
-        let discarded = state.frames.len();
-        state.frames.clear();
+        let discarded = std::mem::take(&mut state.frames);
+        let prewarm = state.vulkan_prewarm.take();
         state.pending_size_change = None;
-        state.vulkan_prewarm = None;
         state.hardware_render_error = None;
         state.presentation_generation = state.presentation_generation.wrapping_add(1);
         state.last_presentation = None;
-        discarded
+        drop(state);
+        drop(prewarm);
+        discarded.len()
     }
 
     pub fn presentation_identity(&self) -> (PlaybackSessionId, u64) {
@@ -357,17 +363,18 @@ impl VideoOutputQueue {
             state.current_size = Some(frame.size);
             state.pending_size_change = Some(frame.size);
         }
+        let mut evicted = None;
         let mut result = VideoOutputQueuePushResult::Queued;
         if state.frames.len() >= VIDEO_OUTPUT_QUEUE_CAPACITY {
             match policy {
                 VideoOutputQueuePushPolicy::DropOldest
                 | VideoOutputQueuePushPolicy::DropBackloggedNonKey => {
-                    state.frames.pop_front();
+                    evicted = state.frames.pop_front();
                     state.dropped_frames = state.dropped_frames.saturating_add(1);
                     result = VideoOutputQueuePushResult::DroppedOldest;
                 }
                 VideoOutputQueuePushPolicy::ReplacePending => {
-                    state.frames.pop_back();
+                    evicted = state.frames.pop_back();
                     state.dropped_frames = state.dropped_frames.saturating_add(1);
                     result = VideoOutputQueuePushResult::ReplacedPending;
                 }
@@ -395,6 +402,8 @@ impl VideoOutputQueue {
         let queued_frames = state.frames.len();
         let dropped_frames = state.dropped_frames;
         drop(state);
+        // Returning VA surfaces or Vulkan images may enter driver locks.
+        drop(evicted);
         log_video_output_queue_push_timing(VideoOutputQueuePushTiming {
             session_id,
             active_session_id,

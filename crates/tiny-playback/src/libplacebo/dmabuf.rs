@@ -17,10 +17,12 @@ struct DmaBufTextures {
 impl Drop for DmaBufTextures {
     fn drop(&mut self) {
         unsafe {
+            // VA owns the memory behind these imports. Wait only if this
+            // source is still referenced, before returning its AVFrame.
             for texture in &mut self.textures {
+                while ffi::pl_tex_poll(self.gpu, *texture, u64::MAX) {}
                 ffi::pl_tex_destroy(self.gpu, texture);
             }
-            ffi::pl_gpu_finish(self.gpu);
         }
     }
 }
@@ -114,9 +116,7 @@ impl LibplaceboToneMapper {
             params.shared_mem.offset = usize::try_from(plane.offset)?;
             params.shared_mem.stride_w = usize::try_from(plane.pitch)?;
             params.shared_mem.drm_format_mod = object.format_modifier;
-            if params.shared_mem.offset >= params.shared_mem.size {
-                return Err(anyhow!("DMA-BUF 平面偏移超出导出对象大小"));
-            }
+            validate_plane(&params.shared_mem, layout.row_len, layout.height)?;
             let texture = unsafe { ffi::pl_tex_create(self.gpu, &params) };
             if texture.is_null() {
                 return Err(anyhow!(
@@ -185,6 +185,25 @@ fn validate_descriptor(
         {
             return Err(anyhow!("VA-API DMA-BUF 平面布局无效"));
         }
+    }
+    Ok(())
+}
+
+// A tiled or compressed modifier need not have a linear byte footprint.
+pub(super) fn validate_plane(memory: &ffi::pl_shared_mem, row: usize, height: u32) -> Result<()> {
+    anyhow::ensure!(
+        height > 0 && row > 0 && memory.stride_w > 0 && memory.offset < memory.size,
+        "invalid DMA-BUF plane bounds"
+    );
+    if memory.drm_format_mod == 0 {
+        let end = (height as usize - 1)
+            .checked_mul(memory.stride_w)
+            .and_then(|bytes| bytes.checked_add(memory.offset))
+            .and_then(|offset| offset.checked_add(row));
+        anyhow::ensure!(
+            memory.stride_w >= row && end.is_some_and(|end| end <= memory.size),
+            "linear DMA-BUF plane exceeds allocation"
+        );
     }
     Ok(())
 }

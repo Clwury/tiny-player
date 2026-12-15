@@ -4,9 +4,11 @@ mod lifetime;
 mod native;
 
 use lifetime::ShutdownOrder;
+#[cfg(test)]
+use tiny_playback::BgraImage;
 use tiny_playback::{
-    BackendCommand, BackendEvent, BackendLoadRequest, BgraImage, RenderSize, Result,
-    VideoPresenterSnapshot,
+    BackendCommand, BackendEvent, BackendLoadRequest, PresentedFrame, RenderSize, Result,
+    VideoDestination, VideoPresenterSnapshot,
 };
 
 /// Driver events have already passed the engine's worker-session validation.
@@ -19,7 +21,11 @@ pub(super) trait PlaybackDriver {
 
 pub(super) trait FramePresenter {
     fn prewarm(&mut self);
-    fn render(&mut self, size: RenderSize) -> anyhow::Result<Option<BgraImage>>;
+    fn render(
+        &mut self,
+        size: RenderSize,
+        destination: VideoDestination,
+    ) -> anyhow::Result<Option<PresentedFrame>>;
     fn discard_pending(&mut self);
     fn snapshot(&self) -> VideoPresenterSnapshot;
 }
@@ -117,10 +123,14 @@ impl PlaybackBackendAdapter {
             presenter.prewarm();
         }
     }
-    pub(super) fn render(&mut self, size: RenderSize) -> anyhow::Result<Option<BgraImage>> {
+    pub(super) fn render(
+        &mut self,
+        size: RenderSize,
+        destination: VideoDestination,
+    ) -> anyhow::Result<Option<PresentedFrame>> {
         self.resources
             .dependent_mut()
-            .map_or(Ok(None), |presenter| presenter.render(size))
+            .map_or(Ok(None), |presenter| presenter.render(size, destination))
     }
     pub(super) fn discard_pending_frames(&mut self) {
         if let Some(presenter) = self.resources.dependent_mut() {

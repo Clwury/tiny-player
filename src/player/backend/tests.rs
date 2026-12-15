@@ -62,10 +62,13 @@ fn backend_creation_failure_leaves_safe_empty_adapter() {
     adapter.discard_pending_frames();
     assert!(
         adapter
-            .render(RenderSize {
-                width: 2,
-                height: 1
-            })
+            .render(
+                RenderSize {
+                    width: 2,
+                    height: 1
+                },
+                VideoDestination::default()
+            )
             .unwrap()
             .is_none()
     );
@@ -234,14 +237,29 @@ fn frame_transfer_preserves_allocation_and_seek_discards_queued_frames() {
     let mut adapter = adapter(state.clone(), true);
     assert_eq!(adapter.presenter_snapshot().unwrap().queued, 2);
     adapter.prewarm();
-    let frame = adapter.render(size).unwrap().unwrap();
+    let frame = match adapter
+        .render(size, VideoDestination::default())
+        .unwrap()
+        .unwrap()
+    {
+        PresentedFrame::Bgra(frame) => frame,
+        #[cfg(target_os = "linux")]
+        PresentedFrame::DmaBuf(_) => panic!("unexpected external texture"),
+        #[cfg(target_os = "windows")]
+        PresentedFrame::Win32(_) => panic!("unexpected external texture"),
+    };
     assert_eq!(frame.size(), size);
     assert_eq!(frame.bytes().as_ptr(), allocation);
     assert_eq!(state.borrow().render_sizes, [size]);
     assert_eq!(adapter.presenter_snapshot().unwrap().queued, 1);
     adapter.discard_pending_frames();
     assert_eq!(adapter.presenter_snapshot().unwrap().queued, 0);
-    assert!(adapter.render(size).unwrap().is_none());
+    assert!(
+        adapter
+            .render(size, VideoDestination::default())
+            .unwrap()
+            .is_none()
+    );
     drop(adapter);
     assert_eq!(
         state.borrow().operations,
@@ -267,10 +285,13 @@ fn render_failure_keeps_resources_until_owner_is_released() {
     let mut adapter = adapter(state.clone(), true);
     assert_eq!(
         adapter
-            .render(RenderSize {
-                width: 2,
-                height: 1
-            })
+            .render(
+                RenderSize {
+                    width: 2,
+                    height: 1
+                },
+                VideoDestination::default()
+            )
             .unwrap_err()
             .to_string(),
         "synthetic render failure"

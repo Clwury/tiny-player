@@ -63,14 +63,18 @@ impl FramePresenter for FakePresenter {
     fn prewarm(&mut self) {
         self.0.borrow_mut().operations.push("prewarm");
     }
-    fn render(&mut self, size: RenderSize) -> anyhow::Result<Option<BgraImage>> {
+    fn render(
+        &mut self,
+        size: RenderSize,
+        _: VideoDestination,
+    ) -> anyhow::Result<Option<PresentedFrame>> {
         let mut state = self.0.borrow_mut();
         state.render_sizes.push(size);
         state.operations.push("render");
         if state.fail_render {
             return Err(anyhow::anyhow!("synthetic render failure"));
         }
-        Ok(state.frames.pop_front())
+        Ok(state.frames.pop_front().map(PresentedFrame::Bgra))
     }
     fn discard_pending(&mut self) {
         let mut state = self.0.borrow_mut();
@@ -79,6 +83,7 @@ impl FramePresenter for FakePresenter {
     }
     fn snapshot(&self) -> VideoPresenterSnapshot {
         VideoPresenterSnapshot {
+            output: Default::default(),
             queued: self.0.borrow().frames.len(),
             queue_capacity: 8,
             rendering: false,

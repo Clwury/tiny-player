@@ -24,6 +24,8 @@ mod color;
 mod dmabuf;
 mod dovi;
 mod ffi;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod output;
 mod upload;
 
 use color::{
@@ -37,8 +39,28 @@ use dovi::{
     is_dovi_tool_profile5_default_color, map_dovi_metadata, profile5_default_dovi_color,
 };
 
-pub struct LibplaceboToneMapper {
+// A leased output may outlive the renderer (resize, source replacement, exit).
+// Keep the Vulkan wrapper and its FFmpeg queue callbacks alive together.
+#[cfg(target_os = "linux")]
+type ContextOwner = Arc<VulkanContext>;
+#[cfg(not(target_os = "linux"))]
+type ContextOwner = Box<VulkanContext>;
+
+struct VulkanContext {
     vulkan: ffi::pl_vulkan,
+    _decode: Option<Arc<VulkanDecodeDevice>>,
+}
+
+impl Drop for VulkanContext {
+    fn drop(&mut self) {
+        unsafe { ffi::pl_vulkan_destroy(&mut self.vulkan) };
+    }
+}
+
+pub struct LibplaceboToneMapper {
+    _context: ContextOwner,
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    output: output::OutputPool,
     gpu: ffi::pl_gpu,
     renderer: ffi::pl_renderer,
     source_textures: [ffi::pl_tex; 4],
@@ -47,7 +69,6 @@ pub struct LibplaceboToneMapper {
     dovi_cache: DoviMetadataCache,
     vulkan_texture_cache: Vec<VulkanTextureCacheEntry>,
     vulkan_texture_generation: u64,
-    _vulkan_device: Option<Arc<VulkanDecodeDevice>>,
     vulkan_device_key: Option<usize>,
 }
 
@@ -144,7 +165,8 @@ impl LibplaceboToneMapper {
             }
 
             Ok(Self {
-                vulkan,
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
+                output: output::OutputPool::default(),
                 gpu,
                 renderer,
                 source_textures: [ptr::null(); 4],
@@ -156,7 +178,10 @@ impl LibplaceboToneMapper {
                 vulkan_device_key: vulkan_device
                     .as_ref()
                     .map(|device| vulkan_device_key(device)),
-                _vulkan_device: vulkan_device,
+                _context: ContextOwner::new(VulkanContext {
+                    vulkan,
+                    _decode: vulkan_device,
+                }),
             })
         }
     }
@@ -191,7 +216,7 @@ impl LibplaceboToneMapper {
         }
         unsafe {
             let output_format = self.ensure_target_texture(output_size)?;
-            let target = self.target_frame(output_size);
+            let target = self.target_frame(output_size, self.target_texture);
 
             if !ffi::pl_render_image(
                 self.renderer,
@@ -237,7 +262,7 @@ impl LibplaceboToneMapper {
         unsafe {
             let mut source = self.wrap_vulkan_source_frame(input, source_size)?;
             let output_format = self.ensure_target_texture(output_size)?;
-            let target = self.target_frame(output_size);
+            let target = self.target_frame(output_size, self.target_texture);
 
             let mut vulkan_access = source.release_vulkan_images_for_render(input)?;
             let rendered = ffi::pl_render_image(
@@ -407,9 +432,8 @@ impl Drop for LibplaceboToneMapper {
                 ffi::pl_tex_destroy(self.gpu, &mut self.target_texture);
             }
             self.vulkan_texture_cache.clear();
-            if !self.vulkan.is_null() {
-                ffi::pl_vulkan_destroy(&mut self.vulkan);
-            }
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            self.output.clear();
         }
     }
 }

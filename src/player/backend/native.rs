@@ -23,8 +23,9 @@ impl super::FramePresenter for tiny_playback::VideoPresenter {
     fn render(
         &mut self,
         size: tiny_playback::RenderSize,
-    ) -> anyhow::Result<Option<tiny_playback::BgraImage>> {
-        self.render_if_needed(size)
+        destination: tiny_playback::VideoDestination,
+    ) -> anyhow::Result<Option<tiny_playback::PresentedFrame>> {
+        self.render_frame(size, destination)
     }
     fn discard_pending(&mut self) {
         self.discard_pending_frames();

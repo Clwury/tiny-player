@@ -430,10 +430,14 @@ impl LibplaceboToneMapper {
         }
     }
 
-    pub(super) unsafe fn target_frame(&self, size: RenderSize) -> ffi::pl_frame {
+    pub(super) unsafe fn target_frame(
+        &self,
+        size: RenderSize,
+        texture: ffi::pl_tex,
+    ) -> ffi::pl_frame {
         let mut frame = unsafe { mem::zeroed::<ffi::pl_frame>() };
         frame.num_planes = 1;
-        frame.planes[0].texture = self.target_texture;
+        frame.planes[0].texture = texture;
         frame.planes[0].components = 4;
         frame.planes[0].component_mapping = [0, 1, 2, 3];
         frame.repr = unsafe { target_color_repr() };

@@ -1,3 +1,4 @@
+use crate::player::image_resources::{presented_image, video_destination};
 use tiny_playback::BackendEvent;
 
 use super::*;
@@ -161,7 +162,10 @@ impl PlaybackPage {
             render_size.is_some(),
         ) {
             let size = render_size.expect("render size checked above");
-            let render_result = self.video.render(size);
+            let render_result = self
+                .video
+                .render(size, video_destination(window))
+                .and_then(|frame| frame.map(presented_image).transpose());
             let presenter_snapshot = self
                 .video
                 .presenter_snapshot()
@@ -183,7 +187,7 @@ impl PlaybackPage {
 
             match render_result {
                 Ok(Some(frame)) => {
-                    self.replace_visible_frame(render_image(frame), window, cx);
+                    self.replace_visible_frame(frame, window, cx);
                     self.session.video_frame_presented();
                 }
                 Ok(None) => {}

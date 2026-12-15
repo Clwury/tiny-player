@@ -31,7 +31,11 @@ Tiny Player 是使用 Rust 和 GPUI 构建的原生 Emby 桌面客户端，面�
 | 视频处理 | 可用的 Vulkan 显卡驱动；使用软件解码时，视频处理仍需要 Vulkan |
 
 Linux 包还需要与 Ubuntu 24.04 或更新版本兼容的宿主 `libva.so.2`、`libva-drm.so.2` 和 `libdrm.so.2`。需要对应系统驱动和设备访问权限；可用 `TINY_VAAPI_DEVICE=/dev/dri/renderD128` 指定设备。用户设置的“自动”在 Linux NVIDIA 上按 Vulkan → VA-API 映射 Vulkan → 软件解码尝试，其他 Linux GPU 交换前两项；Windows 保持 Vulkan → 软件解码。开发设置保留“强制 VA-API（回传内存）”，其“自动”也在软解之前保留回传候选；环境变量 `TINY_HWDEC=vaapi` 和 `auto-copy` 分别选择这两种开发模式。详见[解码设置](docs/settings.md)和[真机验证](docs/playback-engine.md)。
-性能路径选择“强制 VA-API（映射 Vulkan）”，或设置 `TINY_HWDEC=vaapi-vulkan`，通过 DMA-BUF 直接映射 NV12/P010 GPU 帧，省去解码 YUV 帧的 CPU 回传与上传。需要驱动支持 Vulkan 外部内存、DRM modifier 和同步；强制模式失败明确报错，可在开发设置切回回传模式。最终 BGRA 输出仍回读到 CPU 供 GPUI 显示。
+性能路径选择“强制 VA-API（映射 Vulkan）”，或设置 `TINY_HWDEC=vaapi-vulkan`，通过 DMA-BUF 直接映射 NV12/P010 GPU 帧，省去解码 YUV 帧的 CPU 回传与上传。需要驱动支持 Vulkan 外部内存、DRM modifier 和同步；强制模式失败明确报错，可在开发设置切回回传模式。
+
+Linux 上默认尝试通过 DMA-BUF 直接采样 libplacebo 的 BGRA8 输出。窗口与渲染器须使用同一块 GPU 和同一 Vulkan 驱动，支持对应的外部内存和时间线信号量。在播放信息的 **Display → Video Path** 可查看实际路径。硬解直通时，`DRM PRIME → DMA-BUF` 和 `Vulkan → DMA-BUF` 可避免视频像素整帧往返 CPU。软件解码仍需上传 YUV。设备不兼容时自动使用 CPU BGRA。启动前设置 `TINY_PLAYER_DMABUF=0` 可强制使用原有输出。详见 [Linux 视频输出](docs/gpui-video-dmabuf.md)。
+
+Windows 上默认尝试由 Vulkan 直接写入 GPUI 的 D3D11 共享纹理。两端须使用同一块显卡，支持 Win32 共享纹理和栅栏。播放信息 **Display → Video Path** 显示 `Vulkan → D3D11` 时，应用无需在 CPU 上中转整帧视频像素。`CPU YUV → D3D11` 仍需上传解码数据。设备不兼容时回退到 CPU BGRA。启动前设置 `TINY_PLAYER_D3D11_SHARED=0` 可关闭共享。详见 [Windows 视频输出](docs/gpui-video-win32.md)。
 
 Linux 预编译包包含 FFmpeg、libplacebo 及部分依赖，系统还需提供 Vulkan loader、ALSA 及音频配置、Fontconfig、FreeType、字体、XKB 键盘数据、系统 CA 证书，以及与 Ubuntu 24.04（GCC 13）或更新版本兼容的 GCC/C++ 运行库。glibc 2.39 是预编译包的运行基线，其他方式构建时以构建环境和依赖要求为准。
 
@@ -139,8 +143,9 @@ Linux 的完整测试需要 `dbus-daemon`；播放抑制测试会启动隔离的
 - FFmpeg 8.1 或 9.x、libplacebo 7.x，以及相应的开发头文件。
 - Vulkan 头文件、loader 和显卡驱动，以及 ALSA、Wayland/X11 等依赖，完整列表见 [PKGBUILD](PKGBUILD)。
 
-FFmpeg 9 可能创建内部同步 Vulkan 队列，需要包含队列导入修复的 libplacebo API 365。
-系统 libplacebo 较旧时，先准备与 Linux 发布包相同的固定源码快照：
+FFmpeg 9 可能创建内部同步 Vulkan 队列，需要包含队列导入修复的 libplacebo API 365 或更高版本。
+Linux 与 Windows 发布包均使用 [libplacebo v7.387.0](https://github.com/haasn/libplacebo/releases/tag/v7.387.0)。
+在 Linux 上执行以下命令可准备同一版本。
 
 ```sh
 python3 -B scripts/prepare-linux.py
@@ -267,6 +272,7 @@ Linux 源码构建还需要 libudev 开发包（Ubuntu 的 `libudev-dev`、Arch 
 
 - [Zed](https://github.com/zed-industries/zed) / [GPUI](https://github.com/zed-industries/gpui)
 - [gpui-kit](https://github.com/longbridge/gpui-kit)
+- [Plays](https://github.com/velocityzen/Plays)
 - [Tsukimi](https://github.com/tsukinaha/tsukimi)
 - [mpv](https://github.com/mpv-player/mpv)
 - [Lenna](https://lennaapp.github.io/)
