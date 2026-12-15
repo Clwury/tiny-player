@@ -187,11 +187,15 @@ def prepare(offline=False):
     for name in ("avcodec", "avformat", "avutil", "avfilter", "swresample", "swscale"):
         dll = next((ffmpeg / "bin").glob(name + "-*.dll"))
         import_library(dll, library / (name + ".lib"), lib_tool)
-    import_library(msys / "bin/libplacebo-360.dll", library / "placebo.lib", lib_tool)
+    # Select the locked ABI even if a previous SDK left an older DLL in the cache.
+    placebo = next(item for item in lock["packages"] if item["name"] == "libplacebo")
+    placebo_version = placebo["version"].split("-", 1)[0]
+    placebo_api = placebo_version.split(".")[1]
+    import_library(msys / f"bin/libplacebo-{placebo_api}.dll", library / "placebo.lib", lib_tool)
     pkgconfig = library / "pkgconfig"
     pkgconfig.mkdir(exist_ok=True)
     # Paths are quoted because the SDK may be in a checkout containing spaces.
-    for name, version, libs in (("libplacebo", "7.360.1", "-lplacebo"),
+    for name, version, libs in (("libplacebo", placebo_version, "-lplacebo"),
                                 ("libavutil", "61.3.100", "-lavutil")):
         if name == "libavutil":
             import re

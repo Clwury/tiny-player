@@ -27,11 +27,11 @@
   ],
   "ffmpeg": {
     "name": "ffmpeg",
-    "version": "n9.0.1-84-g946fcce07b",
-    "filename": "ffmpeg-n9.0.1-84-g946fcce07b-win64-lgpl-shared-9.0.zip",
-    "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-18-13-22/ffmpeg-n9.0.1-84-g946fcce07b-win64-lgpl-shared-9.0.zip",
-    "sha256": "a2a50423b631cb51e91c2668c16a4807197c50d1f5fc56dd4516ca188a0d731f",
-    "build_source": "https://github.com/BtbN/FFmpeg-Builds/tree/autobuild-2026-09-18-13-22"
+    "version": "n9.0.2-39-g7adfbe40dc",
+    "filename": "ffmpeg-n9.0.2-39-g7adfbe40dc-win64-lgpl-shared-9.0.zip",
+    "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n9.0.2-39-g7adfbe40dc-win64-lgpl-shared-9.0.zip",
+    "sha256": "e907b01fa4783913151237e37df2a10fa97d99a1598a021bf59d4ae62ffed4c0",
+    "build_source": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/autobuild-2026-10-31-12-59"
   },
   "packages": [
     {
@@ -64,10 +64,10 @@
     },
     {
       "name": "libplacebo",
-      "version": "7.360.1-2",
-      "filename": "mingw-w64-ucrt-x86_64-libplacebo-7.360.1-2-any.pkg.tar.zst",
-      "url": "https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libplacebo-7.360.1-2-any.pkg.tar.zst",
-      "sha256": "ef183923c29475320d75a3b06fff5729172fcfdcefc45b660ed28c41107d4de4"
+      "version": "7.387.0-1",
+      "filename": "mingw-w64-ucrt-x86_64-libplacebo-7.387.0-1-any.pkg.tar.zst",
+      "url": "https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-libplacebo-7.387.0-1-any.pkg.tar.zst",
+      "sha256": "e30ab96249a06a18012d93b88318fe0ddb04e815fda0310bcf3d5dc0f4ba0131"
     },
     {
       "name": "libwinpthread",

@@ -25,11 +25,11 @@ glibc 2.39 是发布基线，包内所有 ELF 的实际版本需求均不得高�
 打包入口只执行 release 构建、依赖收集、ELF 检查和打包；开发检查单独运行。
 默认复用同一已审计 payload，同时输出 tar.gz 与 AppImage，不重复构建应用或改变宿主库排除策略。
 本地构建按版本号选择 FFmpeg `n9` 系列最新稳定标签，将对应提交通过 `FFMPEG_REF` 传给
-Docker，并按该提交区分 Cargo 编译缓存。libplacebo 固定为 API 365 开发快照
-`8c5b8d2fe001336f807a662394d90af396755f20`、Vulkan-Headers 1.4.363。打包镜像使用 Rust 1.100.0。
+Docker，并按该提交区分 Cargo 编译缓存。libplacebo 使用稳定版 [v7.387.0](https://github.com/haasn/libplacebo/releases/tag/v7.387.0)，
+固定提交 `275f7dea27924cdd34ab2e6c20e448b6bc4fab65`。Vulkan-Headers 为 1.4.363。打包镜像使用 Rust 1.100.0。
 该 libplacebo 提交包含 `vkGetDeviceQueue2` 及外部设备队列创建 flags 导入修复，
 用于避免 FFmpeg 9 与 RADV 内部同步队列组合在首次渲染时提交空 `VkQueue`。
-它是固定源码快照，不是稳定发布标签；包内 `build-info/libplacebo.commit` 和
+包内 `build-info/libplacebo.commit` 和
 `libplacebo.version` 分别记录实际提交与构建版本。
 Ubuntu 安全更新随构建时的仓库更新，镜像不承诺逐字节可复现。
 

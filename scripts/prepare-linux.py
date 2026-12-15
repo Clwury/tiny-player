@@ -42,7 +42,7 @@ def checkout(directory: Path, url: str, reference: str) -> None:
 
 
 def libplacebo_commit(root: Path) -> str:
-    # Share the exact snapshot already used by the release bundle.
+    # Share the exact stable release used by the Linux bundle.
     source = (root / "packaging/linux/build-native.sh").read_text()
     match = re.search(r"^libplacebo_commit=([0-9a-f]{40})$", source, re.MULTILINE)
     if not match:

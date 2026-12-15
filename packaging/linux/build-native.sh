@@ -18,9 +18,9 @@ cmake --install vulkan-build
 git -C Vulkan-Headers rev-parse HEAD > "$prefix/share/build-info/vulkan-headers.commit"
 cp -a Vulkan-Headers/LICENSE* "$prefix/share/licenses/"
 
-# Includes vkGetDeviceQueue2 (0d1bded) and imported queue flags (8c5b8d2).
-# A fixed API 365 snapshot is required until these fixes have a stable release.
-libplacebo_commit=8c5b8d2fe001336f807a662394d90af396755f20
+# Stable v7.387.0 includes vkGetDeviceQueue2 and imported queue flags.
+# scripts/prepare-linux.py uses the same commit for local development.
+libplacebo_commit=275f7dea27924cdd34ab2e6c20e448b6bc4fab65
 git init libplacebo
 git -C libplacebo remote add origin https://github.com/haasn/libplacebo.git
 git -C libplacebo fetch --depth 1 origin "$libplacebo_commit"
