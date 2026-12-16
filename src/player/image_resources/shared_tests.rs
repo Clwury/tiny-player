@@ -69,12 +69,12 @@ pub(super) fn fixture() -> tempfile::NamedTempFile {
     file
 }
 
-pub(super) fn load(file: &tempfile::NamedTempFile) -> (FfmpegBackend, VideoPresenter) {
+pub(super) fn load(file: impl AsRef<std::path::Path>) -> (FfmpegBackend, VideoPresenter) {
     let mut backend = FfmpegBackend::new().unwrap();
     let presenter = VideoPresenter::new(backend.video_output()).unwrap();
     backend
         .load(BackendLoadRequest {
-            url: file.path().to_str().unwrap().to_owned(),
+            url: file.as_ref().to_str().unwrap().to_owned(),
             http_headers: Vec::new(),
             content_length: None,
             start_position_seconds: 0.0,
@@ -95,9 +95,20 @@ pub(super) fn next_frame(
     dest: &VideoDestination,
     size: RenderSize,
 ) -> PresentedFrame {
+    next_frame_observing(backend, presenter, dest, size, |_| {})
+}
+
+pub(super) fn next_frame_observing(
+    backend: &mut FfmpegBackend,
+    presenter: &mut VideoPresenter,
+    dest: &VideoDestination,
+    size: RenderSize,
+    mut observe: impl FnMut(&BackendEventKind),
+) -> PresentedFrame {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         for event in backend.poll_events() {
+            observe(&event.kind);
             if let BackendEventKind::Fatal(error) | BackendEventKind::LoadFailed(error) = event.kind
             {
                 panic!("playback failed: {error}");

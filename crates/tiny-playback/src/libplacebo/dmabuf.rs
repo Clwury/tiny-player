@@ -4,7 +4,13 @@ use crate::render_host::{DmaBufVideoFrame, FfmpegFrameRef};
 pub(super) struct DmaBufSourceFrame {
     pub(super) frame: ffi::pl_frame,
     _dovi_metadata: Option<Box<ffi::pl_dovi_metadata>>,
-    _textures: DmaBufTextures,
+    textures: DmaBufTextures,
+}
+
+impl DmaBufSourceFrame {
+    pub(super) fn retire(mut self, timing: &mut RenderTiming) {
+        self.textures.release(timing);
+    }
 }
 
 struct DmaBufTextures {
@@ -16,12 +22,23 @@ struct DmaBufTextures {
 
 impl Drop for DmaBufTextures {
     fn drop(&mut self) {
+        // Failed imports and teardown can bypass the normal frame retirement.
+        if !self.textures.is_empty() {
+            self.release(&mut RenderTiming::default());
+        }
+    }
+}
+
+impl DmaBufTextures {
+    fn release(&mut self, timing: &mut RenderTiming) {
         unsafe {
             // VA owns the memory behind these imports. Wait only if this
             // source is still referenced, before returning its AVFrame.
-            for texture in &mut self.textures {
-                while ffi::pl_tex_poll(self.gpu, *texture, u64::MAX) {}
-                ffi::pl_tex_destroy(self.gpu, texture);
+            for mut texture in self.textures.drain(..) {
+                timing.enter(Stage::TexPoll);
+                while ffi::pl_tex_poll(self.gpu, texture, u64::MAX) {}
+                timing.enter(Stage::InputRelease);
+                ffi::pl_tex_destroy(self.gpu, &mut texture);
             }
         }
     }
@@ -32,6 +49,7 @@ impl LibplaceboToneMapper {
         &mut self,
         input: &DmaBufVideoFrame,
         size: RenderSize,
+        timing: &mut RenderTiming,
     ) -> Result<DmaBufSourceFrame> {
         // Bindgen uses a signed C enum on MSVC and an unsigned one on Linux.
         if unsafe { (*self.gpu).import_caps.tex } & ffi::pl_handle_type_PL_HANDLE_DMA_BUF as u64
@@ -62,7 +80,9 @@ impl LibplaceboToneMapper {
             metadata: input.metadata.clone(),
             planes: RawVideoPlanes::Owned(Vec::new()),
         };
+        timing.enter(Stage::DoviPrepare);
         let prepared_dovi = self.dovi_cache.prepare_raw_video(&raw)?;
+        timing.enter(Stage::Input);
         let mut frame = unsafe { mem::zeroed::<ffi::pl_frame>() };
         frame.num_planes = plane_count as i32;
         frame.repr = unsafe { source_color_repr(input.format, input.color, input.range) };
@@ -135,7 +155,7 @@ impl LibplaceboToneMapper {
         Ok(DmaBufSourceFrame {
             frame,
             _dovi_metadata: dovi_metadata,
-            _textures: textures,
+            textures,
         })
     }
 }

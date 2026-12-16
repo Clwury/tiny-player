@@ -20,6 +20,7 @@ pub(super) trait PlaybackDriver {
 }
 
 pub(super) trait FramePresenter {
+    fn set_wakeup(&mut self, sender: async_channel::Sender<()>);
     fn prewarm(&mut self);
     fn render(
         &mut self,
@@ -122,6 +123,16 @@ impl PlaybackBackendAdapter {
         if let Some(presenter) = self.resources.dependent_mut() {
             presenter.prewarm();
         }
+    }
+    pub(super) fn video_wakeups(&mut self) -> Option<async_channel::Receiver<()>> {
+        let presenter = self.resources.dependent_mut()?;
+        // One pending wake drains both the decode queue and worker result.
+        let (sender, receiver) = async_channel::bounded(1);
+        // Cover work published before this registration, including a switch
+        // between active playback and paused delivery.
+        sender.try_send(()).expect("fresh video wakeup channel");
+        presenter.set_wakeup(sender);
+        Some(receiver)
     }
     pub(super) fn render(
         &mut self,

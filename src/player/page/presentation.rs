@@ -84,9 +84,16 @@ pub(super) enum WindowDragState {
 
 #[derive(Default)]
 pub(super) struct PlaybackFrameState {
+    pub(super) redraws: video_updates::Redraws,
     pub(super) viewport_bounds: Option<Bounds<Pixels>>,
     pub(super) source_size: Option<RenderSize>,
     pub(super) current: Option<Arc<RenderImage>>,
+}
+
+impl PlaybackFrameState {
+    pub(super) fn current_id(&self) -> Option<gpui::ImageId> {
+        self.current.as_ref().map(|frame| frame.id)
+    }
 }
 
 /// Page-owned hit-test bounds, hover and cache popover. Layout/input write these;

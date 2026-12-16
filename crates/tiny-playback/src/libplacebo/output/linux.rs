@@ -169,6 +169,7 @@ impl Slot {
         gpu: ffi::pl_gpu,
         size: RenderSize,
         output: &dyn DmaBufOutput,
+        timing: &mut RenderTiming,
     ) -> Result<DmaBufFrame> {
         self.ready = if self.ready == 0 {
             1
@@ -185,11 +186,13 @@ impl Slot {
                 value: self.ready,
             },
         };
+        timing.enter(Stage::VulkanHold);
         ensure!(
             unsafe { ffi::pl_vulkan_hold_ex(gpu, &hold) },
             "DMA-BUF handoff failed"
         );
         if let Some(target) = &mut self.target {
+            timing.enter(Stage::OutputAcquire);
             Arc::get_mut(target)
                 .context("DMA-BUF still leased")?
                 .acquire(self.ready)?;
@@ -200,6 +203,7 @@ impl Slot {
             });
         }
 
+        timing.enter(Stage::OutputImport);
         let shared = unsafe { &(*self.export.texture).shared_mem };
         let fd = unsafe { shared.handle.fd };
         ensure!(fd >= 0, "invalid DMA-BUF file descriptor");

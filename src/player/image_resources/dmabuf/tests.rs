@@ -1,4 +1,6 @@
-use super::super::shared_tests::{View, assert_colors, fixture, load, next_frame};
+use super::super::shared_tests::{
+    View, assert_colors, fixture, load, next_frame, next_frame_observing,
+};
 use super::*;
 use gpui::{AppContext as _, HeadlessAppContext, px, size};
 use gpui_renderer_wgpu::{CosmicTextSystem, WgpuHeadlessRenderer};
@@ -8,14 +10,18 @@ use std::{
 };
 use tiny_playback::{BackendControl, PresentedFrame, RenderSize};
 
+fn log_render_timings() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("tiny_playback=info,tiny_playback::libplacebo::timing=debug")
+        .try_init();
+}
+
 // Use TINY_HWDEC=vaapi-vulkan or vulkan to also exercise direct hardware decode.
 #[test]
 #[ignore = "requires a Vulkan GPU with DMA-BUF and timeline FD support, ffmpeg and libx264"]
 fn dma_buf_gpui_playback() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter("tiny_playback=info")
-        .try_init();
-    let (mut cx, window, dest) = test_window();
+    log_render_timings();
+    let (mut cx, window, dest) = test_window(320., 192.);
     let file = fixture();
     let (mut backend, mut presenter) = load(&file);
     let mut tiles = std::collections::HashSet::new();
@@ -37,7 +43,16 @@ fn dma_buf_gpui_playback() {
             panic!("unexpected readback at frame {i}")
         };
         if i < 16 {
-            tiles.insert(frame.target::<Target>().unwrap().0.tile().texture_id);
+            tiles.insert(
+                frame
+                    .target::<Target>()
+                    .unwrap()
+                    .ready
+                    .get()
+                    .unwrap()
+                    .tile()
+                    .texture_id,
+            );
         }
         let image = image(frame).unwrap();
         assert_eq!(image.size(0).width.0, size.width as i32);
@@ -220,7 +235,10 @@ fn native_video_window() {
     );
 }
 
-fn test_window() -> (
+fn test_window(
+    width: f32,
+    height: f32,
+) -> (
     HeadlessAppContext,
     gpui::WindowHandle<View>,
     VideoDestination,
@@ -231,7 +249,7 @@ fn test_window() -> (
         || Ok(Some(Box::new(WgpuHeadlessRenderer::new()?))),
     );
     let window = cx
-        .open_window(size(px(320.), px(192.)), |_, cx| {
+        .open_window(size(px(width), px(height)), |_, cx| {
             cx.new(|_| View::default())
         })
         .unwrap();
@@ -243,21 +261,20 @@ fn test_window() -> (
     (cx, window, dest)
 }
 
-#[test]
-#[ignore = "requires Vulkan DMA-BUF, HEVC Main 10 support, ffmpeg and libx265"]
-fn dma_buf_hdr10_matches_cpu_output_and_preserves_overlay() {
+fn hdr10_fixture(source: &str, seconds: &str) -> tempfile::NamedTempFile {
     let file = tempfile::Builder::new().suffix(".mp4").tempfile().unwrap();
     let status = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", source])
         .args([
-            "-v",
-            "error",
-            "-y",
-            "-f",
-            "lavfi",
-            "-i",
-            "smptebars=size=320x192:rate=24",
+            "-t",
+            seconds,
+            "-c:v",
+            "libx265",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p10le",
         ])
-        .args(["-t", "2", "-c:v", "libx265", "-pix_fmt", "yuv420p10le"])
         .args([
             "-color_primaries",
             "bt2020",
@@ -268,16 +285,68 @@ fn dma_buf_hdr10_matches_cpu_output_and_preserves_overlay() {
         ])
         .args([
             "-x265-params",
-            "pools=2:log-level=error:hdr10=1:max-cll=1000,400",
+            // Preserve the PQ and BT.2020 tags in the HEVC bitstream even
+            // when the source filter supplies unspecified color metadata.
+            concat!(
+                "pools=2:log-level=error:hdr10=1:max-cll=1000,400:",
+                "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"
+            ),
         ])
         .arg(file.path())
         .status()
         .unwrap();
     assert!(status.success());
-    let (mut cx, window, dest) = test_window();
+    file
+}
+
+// Keep the consumer size fixed to isolate the producer's output resolution.
+// Avoid synchronous screenshots between frames, which would drain the GPU.
+#[test]
+#[ignore = "profiles 4K HDR10 scaling on a Vulkan DMA-BUF GPU, requires ffmpeg and libx265"]
+fn profile_video_render_stages() {
+    log_render_timings();
+    let generated;
+    let file = match std::env::var_os("TINY_TEST_RENDER_VIDEO") {
+        Some(path) => std::path::PathBuf::from(path).canonicalize().unwrap(),
+        None => {
+            generated = hdr10_fixture("smptebars=size=3840x2160:rate=24000/1001", "10");
+            generated.path().to_owned()
+        }
+    };
+    let (mut cx, window, dest) = test_window(2560., 1440.);
+    let (mut backend, mut presenter) = load(&file);
+    for (width, height) in [(1280, 720), (2560, 1440), (1280, 720)] {
+        let size = RenderSize { width, height };
+        for _ in 0..36 {
+            let frame = next_frame(&mut backend, &mut presenter, &dest, size);
+            let PresentedFrame::DmaBuf(frame) = frame else {
+                panic!("unexpected CPU readback at {size:?}");
+            };
+            let image = image(frame).unwrap();
+            window
+                .update(&mut cx, |view, _, cx| {
+                    view.frame = Some(image);
+                    cx.notify();
+                })
+                .unwrap();
+            cx.update_window(window.into(), |_, window, app| window.draw(app).clear(app))
+                .unwrap();
+        }
+        eprintln!("Requested {size:?}, output {:?}", presenter.snapshot());
+    }
+    assert_eq!(presenter.snapshot().output.bgra_frames, 0);
+}
+
+#[test]
+#[ignore = "requires Vulkan DMA-BUF, HEVC Main 10 support, ffmpeg and libx265"]
+fn dma_buf_hdr10_matches_cpu_output_and_preserves_overlay() {
+    log_render_timings();
+    let file = hdr10_fixture("smptebars=size=320x192:rate=24", "2");
+    let (mut cx, window, dest) = test_window(320., 192.);
     let mut screenshot = |dest: &VideoDestination, external: bool| {
         let (mut backend, mut presenter) = load(&file);
-        let frame = next_frame(
+        let mut hdr10 = false;
+        let frame = next_frame_observing(
             &mut backend,
             &mut presenter,
             dest,
@@ -285,7 +354,14 @@ fn dma_buf_hdr10_matches_cpu_output_and_preserves_overlay() {
                 width: 320,
                 height: 192,
             },
+            |event| {
+                if let tiny_playback::BackendEventKind::PlaybackInfoChanged(Some(info)) = event {
+                    hdr10 = info.color_primaries.as_deref() == Some("bt2020")
+                        && info.color_transfer.as_deref() == Some("smpte2084");
+                }
+            },
         );
+        assert!(hdr10, "HDR10 fixture must reach the decoder as BT.2020 PQ");
         let image = super::super::presented_image(frame).unwrap();
         assert_eq!(image.is_external(), external);
         window
@@ -310,4 +386,144 @@ fn dma_buf_hdr10_matches_cpu_output_and_preserves_overlay() {
         .max()
         .unwrap();
     assert!(error <= 2, "maximum HDR10 pixel difference {error}");
+}
+
+#[test]
+#[ignore = "requires Vulkan DMA-BUF support, ffmpeg and libx264"]
+fn dma_buf_delayed_import_preserves_order_and_recovers_on_discard_and_error() {
+    use gpui::PlatformHeadlessRenderer;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    #[derive(Default)]
+    struct Gate {
+        submitted: AtomicUsize,
+        dropped: AtomicUsize,
+        action: AtomicUsize,
+    }
+    struct Delayed(Output, Arc<Gate>);
+    struct GatedTexture {
+        inner: Arc<dyn DmaBufTarget>,
+        index: usize,
+        gate: Arc<Gate>,
+    }
+
+    // SAFETY: the real sink retains ownership of both FDs and the timeline.
+    // The gate can delay or reject publication, never bypass acquisition.
+    unsafe impl DmaBufOutput for Delayed {
+        fn epoch(&self) -> u64 {
+            self.0.epoch()
+        }
+        unsafe fn import(
+            &self,
+            desc: tiny_playback::DmaBufDescriptor,
+            ready: u64,
+        ) -> Result<Arc<dyn DmaBufTarget>> {
+            let inner = unsafe { self.0.import(desc, ready)? };
+            Ok(Arc::new(GatedTexture {
+                inner,
+                index: self.1.submitted.fetch_add(1, SeqCst),
+                gate: self.1.clone(),
+            }))
+        }
+    }
+
+    // SAFETY: only the inner sink can transfer or expose the image.
+    unsafe impl DmaBufTarget for GatedTexture {
+        fn poll_import(&self) -> Result<bool> {
+            match self.gate.action.load(SeqCst) {
+                0 => Ok(false),
+                1 => self.inner.poll_import(),
+                _ => anyhow::bail!("injected asynchronous import failure"),
+            }
+        }
+        fn release(&mut self, done: u64) -> Result<()> {
+            Arc::get_mut(&mut self.inner).unwrap().release(done)
+        }
+        fn acquire(&mut self, ready: u64) -> Result<()> {
+            Arc::get_mut(&mut self.inner).unwrap().acquire(ready)
+        }
+    }
+    impl Drop for GatedTexture {
+        fn drop(&mut self) {
+            self.gate.dropped.fetch_add(1, SeqCst);
+        }
+    }
+
+    let renderer = WgpuHeadlessRenderer::new().unwrap();
+    let atlas = renderer.sprite_atlas();
+    let atlas = (atlas.as_ref() as &dyn Any)
+        .downcast_ref::<WgpuAtlas>()
+        .unwrap();
+    let size = RenderSize {
+        width: 320,
+        height: 192,
+    };
+    let file = fixture();
+    for action in 0..3 {
+        let gate = Arc::new(Gate::default());
+        let dest =
+            VideoDestination::dma_buf(Delayed(Output(atlas.dma_buf_importer()), gate.clone()));
+        let (mut backend, mut presenter) = load(&file);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            backend.poll_events();
+            presenter.prewarm_if_needed();
+            assert!(
+                presenter
+                    .render_frame(size, dest.clone())
+                    .unwrap()
+                    .is_none()
+            );
+            let state = presenter.snapshot();
+            assert!(
+                !state.ready && state.output.dma_buf_frames == 0 && state.output.bgra_frames == 0
+            );
+            if gate.submitted.load(SeqCst) == 2 && state.pending_render_requests == 2 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "render worker stalled {state:?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        gate.action.store(action, SeqCst);
+        match action {
+            0 => {
+                // Seek while both HAL images are still pending. Both slots
+                // must retire even when neither image was ever drawn.
+                presenter.discard_pending_frames();
+                while gate.dropped.load(SeqCst) < 2 {
+                    assert!(Instant::now() < deadline, "discard did not release imports");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                gate.action.store(1, SeqCst);
+                let PresentedFrame::DmaBuf(frame) =
+                    next_frame(&mut backend, &mut presenter, &dest, size)
+                else {
+                    panic!("unexpected fallback after discard")
+                };
+                assert!(frame.target::<GatedTexture>().unwrap().index >= 2);
+            }
+            1 => {
+                for expected in 0..2 {
+                    let PresentedFrame::DmaBuf(frame) =
+                        next_frame(&mut backend, &mut presenter, &dest, size)
+                    else {
+                        panic!("unexpected fallback during import")
+                    };
+                    assert_eq!(frame.target::<GatedTexture>().unwrap().index, expected);
+                }
+            }
+            _ => {
+                for _ in 0..3 {
+                    let PresentedFrame::Bgra(image) =
+                        next_frame(&mut backend, &mut presenter, &dest, size)
+                    else {
+                        panic!("expected same-frame BGRA fallback")
+                    };
+                    assert_eq!(image.size(), size);
+                }
+                assert_eq!(gate.submitted.load(SeqCst), 2);
+                assert_eq!(presenter.snapshot().output.dma_buf_frames, 0);
+            }
+        }
+    }
 }

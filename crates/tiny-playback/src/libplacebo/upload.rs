@@ -65,12 +65,15 @@ impl LibplaceboToneMapper {
         &mut self,
         input: &RawVideoFrame,
         size: RenderSize,
+        timing: &mut RenderTiming,
     ) -> Result<UploadedSourceFrame> {
         if input.planes.len() != input.format.plane_count() {
             return Err(anyhow!("invalid raw video plane count"));
         }
 
+        timing.enter(Stage::DoviPrepare);
         let prepared_dovi = self.dovi_cache.prepare_raw_video(input)?;
+        timing.enter(Stage::Input);
         let mut frame = unsafe { mem::zeroed::<ffi::pl_frame>() };
         frame.num_planes = input.planes.len() as i32;
         frame.repr = unsafe { source_color_repr(input.format, input.color, input.range) };
@@ -111,6 +114,7 @@ impl LibplaceboToneMapper {
         &mut self,
         input: &VulkanVideoFrame,
         size: RenderSize,
+        timing: &mut RenderTiming,
     ) -> Result<UploadedSourceFrame> {
         if input.planes.is_empty() {
             return Err(anyhow!("Vulkan video frame has no planes"));
@@ -137,7 +141,9 @@ impl LibplaceboToneMapper {
             metadata: input.metadata.clone(),
             planes: RawVideoPlanes::Owned(Vec::new()),
         };
+        timing.enter(Stage::DoviPrepare);
         let prepared_dovi = self.dovi_cache.prepare_raw_video(&raw)?;
+        timing.enter(Stage::Input);
         let mut frame = unsafe { mem::zeroed::<ffi::pl_frame>() };
         let expected_plane_count = input.format.plane_count();
         let single_multiplane_image = input.planes.len() == 1 && expected_plane_count > 1;

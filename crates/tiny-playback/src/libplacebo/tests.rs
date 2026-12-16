@@ -410,6 +410,7 @@ fn libplacebo_tone_maps_p010_when_enabled() {
                 width: 2,
                 height: 2,
             },
+            &mut Default::default(),
         )
         .unwrap();
 
@@ -441,6 +442,7 @@ fn libplacebo_tone_maps_hdr10_p010_red_as_red_when_enabled() {
                 width: 2,
                 height: 2,
             },
+            &mut Default::default(),
         )
         .unwrap();
 
@@ -467,6 +469,7 @@ fn libplacebo_tone_maps_hdr10_i42010_red_as_red_when_enabled() {
                 width: 2,
                 height: 2,
             },
+            &mut Default::default(),
         )
         .unwrap();
 

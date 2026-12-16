@@ -26,6 +26,7 @@ mod dovi;
 mod ffi;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod output;
+pub(crate) mod timing;
 mod upload;
 
 use color::{
@@ -38,6 +39,7 @@ use dovi::{
     DoviRenderMetadata, dovi_coefficient, dovi_matrix_coefficient,
     is_dovi_tool_profile5_default_color, map_dovi_metadata, profile5_default_dovi_color,
 };
+use timing::{RenderTiming, Stage};
 
 // A leased output may outlive the renderer (resize, source replacement, exit).
 // Keep the Vulkan wrapper and its FFmpeg queue callbacks alive together.
@@ -103,9 +105,15 @@ impl LibplaceboToneMapper {
         input: &DmaBufVideoFrame,
         source_size: RenderSize,
         output_size: RenderSize,
+        timing: &mut RenderTiming,
     ) -> Result<Vec<u8>> {
-        let source = unsafe { self.import_dmabuf_source_frame(input, source_size)? };
-        unsafe { self.render_source_to_bgra8(&source.frame, output_size) }
+        timing.enter(Stage::Input);
+        let source = unsafe { self.import_dmabuf_source_frame(input, source_size, timing)? };
+        let result = unsafe { self.render_source_to_bgra8(&source.frame, output_size, timing) };
+        timing.enter(Stage::InputRelease);
+        source.retire(timing);
+        timing.enter(Stage::Other);
+        result
     }
 
     pub fn new() -> Result<Self> {
@@ -195,14 +203,16 @@ impl LibplaceboToneMapper {
         input: &RawVideoFrame,
         source_size: RenderSize,
         output_size: RenderSize,
+        timing: &mut RenderTiming,
     ) -> Result<Vec<u8>> {
         if output_size.width == 0 || output_size.height == 0 {
             return Err(anyhow!("invalid video frame dimensions"));
         }
 
         unsafe {
-            let source = self.upload_source_frame(input, source_size)?;
-            self.render_source_to_bgra8(&source.frame, output_size)
+            timing.enter(Stage::Input);
+            let source = self.upload_source_frame(input, source_size, timing)?;
+            self.render_source_to_bgra8(&source.frame, output_size, timing)
         }
     }
 
@@ -210,42 +220,21 @@ impl LibplaceboToneMapper {
         &mut self,
         source: &ffi::pl_frame,
         output_size: RenderSize,
+        timing: &mut RenderTiming,
     ) -> Result<Vec<u8>> {
         if output_size.width == 0 || output_size.height == 0 {
             return Err(anyhow!("invalid video frame dimensions"));
         }
         unsafe {
+            timing.enter(Stage::PoolPrepare);
             let output_format = self.ensure_target_texture(output_size)?;
             let target = self.target_frame(output_size, self.target_texture);
 
-            if !ffi::pl_render_image(
-                self.renderer,
-                source,
-                &target,
-                &ffi::pl_render_default_params,
-            ) {
+            if !timing.render_image(self.renderer, source, &target) {
                 return Err(anyhow!("libplacebo 渲染 HDR 视频帧失败"));
             }
 
-            let len = frame_byte_len(output_size)?;
-            let mut pixels = Vec::<u8>::with_capacity(len);
-            let mut transfer = mem::zeroed::<ffi::pl_tex_transfer_params>();
-            transfer.tex = self.target_texture;
-            transfer.row_pitch = usize::try_from(output_size.width)
-                .ok()
-                .and_then(|width| width.checked_mul(4))
-                .ok_or_else(|| anyhow!("video frame row is too large"))?;
-            transfer.ptr = pixels.as_mut_ptr().cast::<c_void>();
-
-            if !ffi::pl_tex_download(self.gpu, &transfer) {
-                return Err(anyhow!("libplacebo 读取视频帧失败"));
-            }
-            pixels.set_len(len);
-
-            if output_format == OutputTextureFormat::Rgba {
-                swap_red_blue_channels(&mut pixels);
-            }
-            Ok(pixels)
+            self.download_target(output_size, output_format, timing)
         }
     }
 
@@ -254,28 +243,40 @@ impl LibplaceboToneMapper {
         input: &VulkanVideoFrame,
         source_size: RenderSize,
         output_size: RenderSize,
+        timing: &mut RenderTiming,
     ) -> Result<Vec<u8>> {
         if output_size.width == 0 || output_size.height == 0 {
             return Err(anyhow!("invalid video frame dimensions"));
         }
 
         unsafe {
-            let mut source = self.wrap_vulkan_source_frame(input, source_size)?;
+            timing.enter(Stage::Input);
+            let mut source = self.wrap_vulkan_source_frame(input, source_size, timing)?;
+            timing.enter(Stage::PoolPrepare);
             let output_format = self.ensure_target_texture(output_size)?;
             let target = self.target_frame(output_size, self.target_texture);
 
+            timing.enter(Stage::Input);
             let mut vulkan_access = source.release_vulkan_images_for_render(input)?;
-            let rendered = ffi::pl_render_image(
-                self.renderer,
-                &source.frame,
-                &target,
-                &ffi::pl_render_default_params,
-            );
+            let rendered = timing.render_image(self.renderer, &source.frame, &target);
+            timing.enter(Stage::InputRelease);
             source.hold_vulkan_images_after_render(self.gpu, &mut vulkan_access)?;
             if !rendered {
                 return Err(anyhow!("libplacebo 渲染 Vulkan 视频帧失败"));
             }
 
+            self.download_target(output_size, output_format, timing)
+        }
+    }
+
+    unsafe fn download_target(
+        &self,
+        output_size: RenderSize,
+        output_format: OutputTextureFormat,
+        timing: &mut RenderTiming,
+    ) -> Result<Vec<u8>> {
+        unsafe {
+            timing.enter(Stage::Bgra);
             let len = frame_byte_len(output_size)?;
             let mut pixels = Vec::<u8>::with_capacity(len);
             let mut transfer = mem::zeroed::<ffi::pl_tex_transfer_params>();
@@ -286,14 +287,17 @@ impl LibplaceboToneMapper {
                 .ok_or_else(|| anyhow!("video frame row is too large"))?;
             transfer.ptr = pixels.as_mut_ptr().cast::<c_void>();
 
+            timing.enter(Stage::Readback);
             if !ffi::pl_tex_download(self.gpu, &transfer) {
-                return Err(anyhow!("libplacebo 读取 Vulkan 视频帧失败"));
+                return Err(anyhow!("libplacebo 读取视频帧失败"));
             }
+            timing.enter(Stage::Bgra);
             pixels.set_len(len);
 
             if output_format == OutputTextureFormat::Rgba {
                 swap_red_blue_channels(&mut pixels);
             }
+            timing.enter(Stage::Other);
             Ok(pixels)
         }
     }

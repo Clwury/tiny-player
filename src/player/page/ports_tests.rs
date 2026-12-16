@@ -50,6 +50,12 @@ impl PlaybackSourceGateway for Source {
 }
 
 struct Reporter(mpsc::Sender<&'static str>);
+#[cfg(target_os = "linux")]
+pub(super) fn offline_ports() -> PlaybackPorts {
+    let (tx, _rx) = mpsc::channel();
+    PlaybackPorts::new(Arc::new(Source::default()), Arc::new(Reporter(tx)))
+}
+
 impl PlaybackReportGateway for Reporter {
     fn report(&self, report: &PlaybackReport) -> anyhow::Result<()> {
         let kind = match report {

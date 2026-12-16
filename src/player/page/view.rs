@@ -10,16 +10,15 @@ impl Render for PlaybackPage {
         }
 
         let current_frame = self.presentation.frame.current.clone();
+        self.presentation
+            .frame
+            .redraws
+            .record(current_frame.as_deref());
         let current_video_frame = current_frame
             .clone()
             .zip(self.presentation.frame.source_size)
             .map(|(frame, source_size)| VideoFrameElement { frame, source_size });
-        let status = playback_status(
-            self.session.timeline(),
-            current_frame.is_some(),
-            self.session.queue.view_model().loading,
-            self.session.controls_view().error,
-        );
+        let status = self.current_status();
         let progress_bar_visible = self.progress_bar_visible();
         let toolbar_visible = self.overlay_toolbar_visible();
         if toolbar_visible {
@@ -31,9 +30,13 @@ impl Render for PlaybackPage {
             crate::hide_cursor_until_mouse_moves(cx);
         }
         let view = cx.entity().downgrade();
+        let last_bounds = self.presentation.frame.viewport_bounds;
         let viewport_observer = canvas(
             |bounds, _, _| bounds,
             move |_bounds, observed_bounds, window, _app| {
+                if !viewport_changed(last_bounds, observed_bounds) {
+                    return;
+                }
                 let view = view.clone();
                 window.on_next_frame(move |_, app| {
                     let _ = view.update(app, |this, cx| {
@@ -56,7 +59,7 @@ impl Render for PlaybackPage {
             .video
             .presenter_snapshot()
             .is_some_and(|snapshot| snapshot.needs_animation_frame());
-        if should_request_animation_frame(AnimationFrameRequestState {
+        let active = should_request_animation_frame(AnimationFrameRequestState {
             has_backend: self.video.has_backend(),
             has_video_presenter: self.video.has_presenter(),
             has_loaded_file: self.session.timeline().loaded,
@@ -69,9 +72,8 @@ impl Render for PlaybackPage {
             pending_seek: self.session.timeline().pending_seek_position.is_some()
                 || self.session.timeline().queued_seek_position.is_some(),
             video_presenter_needs_frame,
-        }) {
-            window.request_animation_frame();
-        }
+        });
+        self.schedule_video_updates(active, window, cx);
 
         div()
             .key_context("PlaybackPage")

@@ -75,7 +75,9 @@ impl LibplaceboToneMapper {
         input: &DecodedFrame,
         size: RenderSize,
         output: &dyn Output,
+        timing: &mut RenderTiming,
     ) -> Result<Option<Frame>> {
+        timing.enter(Stage::PoolPrepare);
         let epoch = output.epoch();
         if size.width == 0 || size.height == 0 || !self.output.prepare(epoch, size) {
             return Ok(None);
@@ -87,50 +89,58 @@ impl LibplaceboToneMapper {
                 tracing::trace!("all external slots leased, using BGRA for this frame");
                 return Ok(None);
             }
-            None => match Slot::new(self, size, output) {
-                Ok(slot) => slot,
-                Err(error) => return Ok(self.disable_output(epoch, error)),
-            },
+            None => {
+                timing.enter(Stage::SlotNew);
+                match Slot::new(self, size, output) {
+                    Ok(slot) => slot,
+                    Err(error) => return Ok(self.disable_output(epoch, error)),
+                }
+            }
         };
+        timing.enter(Stage::SlotBegin);
         if let Err(error) = slot.begin(self.gpu) {
             return Ok(self.disable_output(epoch, error));
         }
         let target = unsafe { self.target_frame(size, slot.texture()) };
-        let renderer = self.renderer;
-        let render = |source: &ffi::pl_frame| unsafe {
-            ffi::pl_render_image(renderer, source, &target, &ffi::pl_render_default_params)
-        };
+        timing.enter(Stage::Input);
         let rendered = unsafe {
             match &input.pixels {
                 FramePixels::RawVideo(raw) => {
-                    let source = self.upload_source_frame(raw, input.size)?;
-                    render(&source.frame)
+                    let source = self.upload_source_frame(raw, input.size, timing)?;
+                    timing.render_image(self.renderer, &source.frame, &target)
                 }
                 FramePixels::DmaBufVideo(dmabuf) => {
-                    let source = self.import_dmabuf_source_frame(dmabuf, input.size)?;
-                    let rendered = render(&source.frame);
-                    self.output.previous_input = Some(source);
+                    let source = self.import_dmabuf_source_frame(dmabuf, input.size, timing)?;
+                    let rendered = timing.render_image(self.renderer, &source.frame, &target);
+                    if let Some(previous) = self.output.previous_input.replace(source) {
+                        timing.enter(Stage::InputRelease);
+                        previous.retire(timing);
+                    }
                     rendered
                 }
                 FramePixels::VulkanVideo(vulkan) => {
-                    let mut source = match self.wrap_vulkan_source_frame(vulkan, input.size) {
+                    let mut source = match self.wrap_vulkan_source_frame(vulkan, input.size, timing)
+                    {
                         Ok(source) => source,
                         // Keep the existing mode-specific input fallback policy.
                         Err(_) => return Ok(None),
                     };
                     let mut access = source.release_vulkan_images_for_render(vulkan)?;
-                    let rendered = render(&source.frame);
+                    let rendered = timing.render_image(self.renderer, &source.frame, &target);
+                    timing.enter(Stage::InputRelease);
                     source.hold_vulkan_images_after_render(self.gpu, &mut access)?;
                     rendered
                 }
                 FramePixels::Bgra8(_) => return Ok(None),
             }
         };
+        timing.enter(Stage::Other);
         if !rendered {
             return Ok(self.disable_output(epoch, anyhow!("libplacebo external render failed")));
         }
-        match slot.present(self.gpu, size, output) {
+        match slot.present(self.gpu, size, output, timing) {
             Ok(frame) => {
+                timing.enter(Stage::Other);
                 if self.output.slots.is_empty() && available.is_none() {
                     tracing::info!(
                         ?size,
@@ -143,6 +153,24 @@ impl LibplaceboToneMapper {
                 Ok(Some(frame))
             }
             Err(error) => Ok(self.disable_output(epoch, error)),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn has_spare_output_slot(&mut self) -> bool {
+        self.output.slots.len() < MAX_SLOTS || self.output.slots.iter_mut().any(Slot::available)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn cancel_imports(&mut self) {
+        self.output.clear();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn fail_import(&mut self, epoch: u64, error: anyhow::Error) {
+        // A later request can already have replaced the window device.
+        if self.output.key.is_some_and(|(current, _)| current == epoch) {
+            self.disable_output(epoch, error);
         }
     }
 

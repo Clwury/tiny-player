@@ -17,6 +17,11 @@ impl super::PlaybackDriver for FfmpegBackend {
 }
 
 impl super::FramePresenter for tiny_playback::VideoPresenter {
+    fn set_wakeup(&mut self, sender: async_channel::Sender<()>) {
+        self.set_wakeup(move || {
+            let _ = sender.try_send(());
+        });
+    }
     fn prewarm(&mut self) {
         self.prewarm_if_needed();
     }

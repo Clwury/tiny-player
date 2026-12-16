@@ -3,6 +3,7 @@ use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 #[derive(Default)]
 pub(in crate::player) struct FakeState {
+    pub(in crate::player) wakeup: Option<async_channel::Sender<()>>,
     pub(in crate::player) operations: Vec<&'static str>,
     pub(in crate::player) commands: Vec<BackendCommand>,
     pub(in crate::player) events: Vec<BackendEvent>,
@@ -60,6 +61,9 @@ impl Drop for FakeDriver {
 }
 struct FakePresenter(Rc<RefCell<FakeState>>);
 impl FramePresenter for FakePresenter {
+    fn set_wakeup(&mut self, sender: async_channel::Sender<()>) {
+        self.0.borrow_mut().wakeup = Some(sender);
+    }
     fn prewarm(&mut self) {
         self.0.borrow_mut().operations.push("prewarm");
     }

@@ -14,8 +14,32 @@ use crate::player::session::{BackendAction, BackendContext};
 const PAUSED_BACKEND_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 impl PlaybackPage {
-    pub(super) fn poll_backend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn current_status(&self) -> Option<render::PlaybackStatus> {
+        playback_status(
+            self.session.timeline(),
+            self.presentation.frame.current.is_some(),
+            self.session.queue.view_model().loading,
+            self.session.controls_view().error,
+        )
+    }
+
+    /// Process all events, including progress that isn't currently visible.
+    /// Report whether an event affects the controls, metadata or subtitles.
+    pub(super) fn poll_backend(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
         for event in self.poll_backend_events() {
+            changed |= match &event.kind {
+                BackendEventKind::Diagnostic(_) => false,
+                BackendEventKind::PositionChanged(_)
+                | BackendEventKind::BufferedChanged(_)
+                | BackendEventKind::CacheStateChanged(_)
+                | BackendEventKind::CacheBufferingChanged(_)
+                | BackendEventKind::PausedForCacheChanged(_) => {
+                    self.overlay_toolbar_visible()
+                        || self.presentation.active_overlay == Some(PlaybackOverlay::Info)
+                }
+                _ => true,
+            };
             self.apply_backend_event(event, window, cx);
         }
         self.poll_video_presenter(window, cx);
@@ -25,8 +49,9 @@ impl PlaybackPage {
         {
             self.dispatch_control(intent, cx);
         }
-        self.schedule_paused_backend_poll(cx);
+        self.schedule_paused_backend_poll(window, cx);
         self.sync_playback_power(window, cx);
+        changed
     }
 
     fn poll_backend_events(&mut self) -> Vec<BackendEvent> {
@@ -100,7 +125,7 @@ impl PlaybackPage {
         self.release_power_if_idle();
     }
 
-    fn schedule_paused_backend_poll(&mut self, cx: &mut Context<Self>) {
+    fn schedule_paused_backend_poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let has_backend = self.video.has_backend();
         let has_error = self.session.controls_view().error.is_some();
         if !self.session.should_poll(has_backend, has_error) {
@@ -111,22 +136,23 @@ impl PlaybackPage {
         let Some(token) = self.session.begin_poll(has_backend, has_error) else {
             return;
         };
-        self.backend_poll.replace(cx.spawn(async move |page, cx| {
-            cx.background_executor()
-                .timer(PAUSED_BACKEND_POLL_INTERVAL)
-                .await;
-            page.update(cx, |page, cx| {
-                if page.session.complete_poll(
-                    &token,
-                    &page.emby.server.workspace_identity(),
-                    page.video.has_backend(),
-                    page.session.controls_view().error.is_some(),
-                ) {
-                    cx.notify();
-                }
-            })
-            .ok();
-        }));
+        self.backend_poll
+            .replace(cx.spawn_in(window, async move |page, cx| {
+                cx.background_executor()
+                    .timer(PAUSED_BACKEND_POLL_INTERVAL)
+                    .await;
+                page.update_in(cx, |page, window, cx| {
+                    if page.session.complete_poll(
+                        &token,
+                        &page.emby.server.workspace_identity(),
+                        page.video.has_backend(),
+                        page.session.controls_view().error.is_some(),
+                    ) {
+                        page.pump_video(window, cx);
+                    }
+                })
+                .ok();
+            }));
     }
 
     fn finish_playback(&mut self, window: &mut Window, cx: &mut Context<Self>) {

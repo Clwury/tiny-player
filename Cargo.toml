@@ -33,6 +33,7 @@ tiny-playback = { path = "crates/tiny-playback" }
 anyhow.workspace = true
 async-channel = "2"
 directories = "5"
+futures-lite = "2"
 gilrs = "0.11.2"
 gpui.workspace = true
 gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
@@ -57,7 +58,6 @@ tempfile.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_renderer_wgpu = "=0.3.0"
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "inhibit"] }
-futures-lite = "2"
 raw-window-handle = "0.6"
 wayland-client = { version = "0.31", features = ["system", "dlopen"] }
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }

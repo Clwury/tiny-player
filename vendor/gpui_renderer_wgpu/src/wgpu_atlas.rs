@@ -18,7 +18,7 @@ use crate::WgpuContext;
 #[cfg(target_os = "linux")]
 mod dmabuf;
 #[cfg(target_os = "linux")]
-pub use dmabuf::{DmaBufDescriptor, DmaBufImporter, DmaBufTexture};
+pub use dmabuf::{DmaBufDescriptor, DmaBufImporter, DmaBufTexture, PendingDmaBufTexture};
 
 const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
     width: DevicePixels(1024),

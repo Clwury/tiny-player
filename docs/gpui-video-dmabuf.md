@@ -75,9 +75,13 @@ GPUI 的 Vulkan 适配层用 `texture_from_dmabuf_fd` 导入内存，用 `vkImpo
 | 4 | 通过 `PolychromeSprite` 采样视频，随后叠加字幕与控件 | GPUI 持有 |
 | 5 | 最后一次采样后执行释放屏障，恢复 `GENERAL` 和外部队列族，发出 `2n+2` | 可归还给引擎 |
 
-**首帧初始化**　渲染线程先渲染首帧、完成获取屏障，再用 [create_texture_from_hal](https://docs.rs/wgpu/31.0.1/wgpu/struct.Device.html#method.create_texture_from_hal) 登记 `RESOURCE` 状态和有效内容。不能提前声称图像已经初始化，也要防止 wgpu 的首次清零覆盖视频。
+**首次导入**　每个新槽位首次使用时，[窗口适配器](../src/player/image_resources/dmabuf.rs) 调用 `begin_import` 导入两个 FD、提交获取屏障，并保存该次提交的 `SubmissionIndex`。渲染线程用零超时查询这次提交。只有 GPU 确认完成后，才用 [create_texture_from_hal](https://docs.rs/wgpu/31.0.1/wgpu/struct.Device.html#method.create_texture_from_hal) 登记 `RESOURCE` 状态和有效内容，检查图集代次并分配图块。GPUI 绘制时只接收已完成的图块。
 
-**命令提交**　原生 HAL 屏障与 GPUI 绘制分别使用独立的命令缓冲。获取时先在窗口队列登记等待，再提交获取屏障。归还时先提交释放屏障，再登记信号并提交空批次。这样，即使其他窗口抢先消费[下一次提交的信号量](https://docs.rs/wgpu-hal/31.0.1/wgpu_hal/vulkan/struct.Queue.html#method.add_wait_semaphore)，等待仍位于获取之前，通知仍位于释放之后。首次导入在视频线程等待获取完成，超时为 5 秒。稳定复用时由 GPU 等待时间线。
+**交付顺序**　[渲染线程](../crates/tiny-playback/src/video_presenter.rs) 在有空槽且首个获取仍未完成时，可以再处理一帧。最多保留两帧等待交付，复用现有三槽池。没有新任务时，线程通过条件变量间隔约 1 ms 检查队首，新任务、跳转和退出可以提前唤醒。完成结果按提交顺序逐个通知播放器，只有交给应用的有效帧才更新展示时间戳。交付纹理后先让页面替换旧引用，再处理积压的视频请求。
+
+**取消与失败**　首次导入期间保留原始输入和输出槽位。跳转取消待交付帧，已提交的 GPU 工作继续执行，队列完成回调再销毁原始图像并释放信号量和导出引用。获取提交超过 5 秒仍未完成或导入出错时，[交付逻辑](../crates/tiny-playback/src/video_presenter/completion.rs) 使用原输入回退到 BGRA，暂停时也能得到这一帧。
+
+**命令提交**　原生 HAL 屏障与 GPUI 绘制分别使用独立的命令缓冲。获取时先在窗口队列登记等待，再提交获取屏障。归还时先提交释放屏障，再登记信号并提交空批次。这样，即使其他窗口抢先消费[下一次提交的信号量](https://docs.rs/wgpu-hal/31.0.1/wgpu_hal/vulkan/struct.Queue.html#method.add_wait_semaphore)，等待仍位于获取之前，通知仍位于释放之后。槽位复用时由 GPU 等待时间线，无需轮询。
 
 ## 实现与故障处理
 
@@ -90,6 +94,72 @@ GPUI 的 Vulkan 适配层用 `texture_from_dmabuf_fd` 导入内存，用 `vkImpo
 
 ## 验证
 
+### 全屏四组对照
+
+在 Linux 图形会话中选一段至少 8 秒的本地 HDR10 或 Dolby Vision Profile 5 视频。下面的测试打开实际 GPUI 播放页，使用 VA-API 映射和 DMA-BUF 输出，关闭音量并用本地测试接口代替服务器上报。显示至少 8 帧后调用双击对应的全屏切换函数，预热 1 秒，再测量 5 秒。各组独立启动进程。
+
+```sh
+export TINY_TEST_RENDER_VIDEO=/path/to/hdr-video.mp4
+for redraw in 0 1; do
+  for peak in 0 1; do
+    TINY_HWDEC=vaapi-vulkan TINY_PLAYER_DMABUF_ASYNC=0 TINY_PLAYER_ON_DEMAND="$redraw" TINY_PLAYER_DELAYED_PEAK="$peak" \
+      cargo test --locked --release --lib profile_fullscreen_video_page -- --ignored --nocapture
+  done
+done
+```
+
+在 `FULLSCREEN` 行核对四组 `size`、`scale` 和输入输出路径一致。`switch_drops` 是切换至开始测量期间的输出丢帧增量，`drops` 是后续 5 秒的增量。`fps` 统计页面使用的新视频帧，`redraw_hz` 包含重复画面。测试要求有 DMA-BUF 输出且 `bgra_bytes=0`，不对硬件性能设固定阈值。结合[开关说明](playback-engine.md#按需重绘与-hdr-峰值检测)和阶段计时判断是否存在额外等待。
+
+### 首次导入对照
+
+默认开启异步首次导入。设为 `TINY_PLAYER_DMABUF_ASYNC=0` 后重新启动，仍使用 DMA-BUF，首次获取恢复同步等待。保持片源、窗口和 HDR 设置相同，交替运行两种模式。
+
+```sh
+export TINY_TEST_RENDER_VIDEO=/path/to/hdr-video.mp4
+for mode in 0 1 0 1 0 1; do
+  TINY_HWDEC=vaapi-vulkan TINY_PLAYER_DMABUF_ASYNC="$mode" \
+    cargo test --locked --release --lib profile_fullscreen_video_page -- --ignored --nocapture
+done
+```
+
+核对全屏尺寸下 `slot_new_ms` 非零的单帧日志，分别比较 `output_import_ms`、`output_import_pending_ms`、`pl_render_image_ms` 和 `render_total_ms`。结合 `FULLSCREEN` 的丢帧增量确认收益，并检查 `bgra_bytes=0`。单次提交的 GPU 工作仍需完成，低导入耗时本身不能说明画面已交付。
+
+### 全屏实测记录
+
+#### 首次导入同步与异步
+
+Linux 发布构建使用同一段本地合成的 Dolby Vision Profile 5 动态测试图，3840 × 2160、23.976 fps、37.1 Mbps。按需重绘和延迟峰值检测均开启。按上面的命令交替运行六次，每次从 1280 × 720 切换到 2560 × 1440，屏幕缩放 150%。每种模式取三次切换中的九个新槽位，表中时间均为每个新槽位首帧的均值。
+
+| 首次导入 | 导入占用线程 ms | 暂停处理 ms | 整帧占用线程 ms | 三次切换丢帧 | 稳态 fps | 稳态丢帧 | BGRA 回读字节 |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| 同步 | 62.95 | 0 | 71.74 | 1、2、2 | 23.99 | 0 | 0 |
+| 异步 | 0.24 | 60.12 | 36.22 | 0、0、0 | 23.99 | 0 | 0 |
+
+异步模式下，待交付时间可以与处理下一帧重叠。新槽位的 `pl_render_image_ms` 从均值 6.41 ms 增至 33.84 ms，部分等待转移到后续渲染。单帧从开始处理到结果发布仍可能超过 41.71 ms，其他轮次也曾出现切换丢 1 帧。实际效果需结合原片、驱动和负载复测。
+
+#### 按需重绘与延迟峰值检测
+
+异步首次导入改造前，Linux 发布构建对照使用 3840 × 2160、23.976 fps、约 37 Mbps 的 HEVC Main 10 动态测试图，附 Dolby Vision Profile 5 RPU。窗口输出从 1280 × 720 切换至 2560 × 1440，屏幕缩放 150%。四组均走 `DRM PRIME → DMA-BUF`，`bgra_bytes=0`。下表的渲染线程耗时取全屏后四个完整的 30 帧分组均值，排除单独记录的纹理首帧。页面帧率与稳态丢帧使用上述 5 秒窗口。
+
+| 按需重绘 | 延迟峰值 | 页面重绘 Hz | 新视频帧 fps | 渲染线程 ms/帧 | 切换丢帧 | 稳态丢帧 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 关 | 关 | 59.74 | 23.78 | 25.71 | 3 | 0 |
+| 开 | 关 | 25.99 | 23.99 | 21.62 | 2 | 0 |
+| 关 | 开 | 55.96 | 23.98 | 1.29 | 3 | 0 |
+| 开 | 开 | 23.99 | 23.99 | 0.85 | 2 | 0 |
+
+组合模式下，峰值检测与色调映射出现在同一 GPU 阶段，渲染线程减少了同步等待。GPU 仍在异步工作。切屏时三个新槽位的 `output_import_ms` 分别为 60.30、71.72、68.33 ms，均超过约 41.71 ms 的单帧预算。这组数据采用同步首次导入，计时包含获取屏障及之前的 GPU 工作。槽位复用后 `output_acquire_ms` 均值约为 0.03 ms。
+
+这段合成素材在关闭两个开关时也没有出现持续丢帧。原片仍需按相同条件复测，尤其应检查切屏后丢帧计数是否继续增长，以及明暗切换时的亮度变化。
+
+### 离屏与纹理回归
+
+要对比[视频渲染分阶段计时](playback-engine.md#视频渲染分阶段计时)，可用本地生成的 4K HEVC Main 10 HDR10 色条运行离屏测试。GPUI 离屏画布固定为 2560 × 1440，渲染请求依次为 720p、1440p 和 720p，每段取 36 帧。测试期间不逐帧读取截图。可设置 `TINY_TEST_RENDER_VIDEO` 指向本地视频文件，需有足够时长完成三个阶段。结果仅反映离屏播放路径。
+
+```sh
+TINY_HWDEC=vaapi-vulkan cargo test --locked --lib profile_video_render_stages -- --ignored --nocapture
+```
+
 以下测试会用 FFmpeg 的 libx264、libx265 生成本地片段，需可访问对应的 GPU 和驱动。无界面测试只在校验结果时读回截图。窗口测试会短暂打开一个 320 × 192 的窗口，逐个运行。
 
 ```sh
@@ -101,6 +171,6 @@ env -u WAYLAND_DISPLAY TINY_HWDEC=vulkan cargo test --locked --lib native_video_
 cargo test --locked -p tiny-playback dmabuf_pool_reconfiguration_releases_gpu_resources_and_file_descriptors -- --ignored
 ```
 
-本机 AMD GPU 上的 Wayland 与 X11 窗口分别使用 VA-API 映射和原生 Vulkan Video。两次各处理 24 帧，均为 3 次导入、0 字节 CPU 视频输出。三种解码方式的离屏测试包含 H.264 连续播放、暂停重绘、跳转、尺寸切换、未绘制帧复用、槽位占满、导入失败与恢复。HEVC Main 10 / PQ 色条测试对比 CPU 与外部纹理合成后的整幅截图，8 位通道最大允许误差为 2，同时检查前景覆盖。
+本机 AMD GPU 上的 Wayland 与 X11 窗口分别使用 VA-API 映射和原生 Vulkan Video。两次各处理 24 帧，均为 3 次导入、0 字节 CPU 视频输出。三种解码方式的离屏测试包含 H.264 连续播放、暂停重绘、跳转、尺寸切换、未绘制帧复用、槽位占满、导入失败与恢复。延迟导入测试拦住两个真实槽位的交付，分别检查按序交付、取消后的槽位回收和异步错误回退。HEVC Main 10 / PQ 色条测试对比 CPU 与外部纹理合成后的整幅截图，8 位通道最大允许误差为 2，同时检查前景覆盖。
 
 这些结果没有测量整机加速比。其他 GPU、混合显卡、设备丢失恢复、长时高分辨率播放和真实字幕片源仍需单独验收。

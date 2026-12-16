@@ -169,9 +169,11 @@ fn check_vulkan_crop(
         let raw = raw_video_frame_from_av_frame(sw_ptr, size, None, &pool)
             .unwrap()
             .unwrap();
-        let expected = renderer.tone_map_to_bgra8(&raw, size, size).unwrap();
+        let expected = renderer
+            .tone_map_to_bgra8(&raw, size, size, &mut Default::default())
+            .unwrap();
         let actual = renderer
-            .tone_map_vulkan_to_bgra8(&vulkan, size, size)
+            .tone_map_vulkan_to_bgra8(&vulkan, size, size, &mut Default::default())
             .unwrap();
         assert_eq!(actual.len(), expected.len());
         let max_error = actual
@@ -193,6 +195,7 @@ fn check_vulkan_crop(
                         height: size.height
                     },
                     size,
+                    &mut Default::default(),
                 )
                 .is_err()
         );

@@ -96,6 +96,7 @@ impl PlaybackPage {
                 error_message,
             ),
             backend_poll: Default::default(),
+            video_updates: None,
             power: Default::default(),
             emby: request.emby,
             report_effects,
@@ -129,6 +130,7 @@ impl PlaybackPage {
         self.presentation.presentation_timers.close();
         self.session.cancel_poll();
         self.backend_poll.cancel();
+        self.video_updates = None;
         self.cancel_queue_switch();
         self.report_playback_progress(true);
         let update = self.close_playback_reporting(false, self.session.timeline().ended);

@@ -42,6 +42,7 @@ mod subtitles;
 mod surface;
 mod timers;
 mod video_element;
+mod video_updates;
 mod video_viewport;
 mod view;
 
@@ -80,7 +81,6 @@ use render::{
 };
 use subtitles::defer_drop_subtitle;
 use timers::{PresentationEffects, PresentationTimer};
-#[cfg(test)]
 use tiny_playback::BackendEventKind;
 use video_element::VideoFrameElement;
 use video_viewport::VideoViewport;
@@ -127,6 +127,7 @@ pub struct PlaybackPage {
     session: super::session::PlaybackSessionController,
     // Page-owned continuation; the session owns poll eligibility and token.
     backend_poll: crate::effects::EffectHandle<gpui::Task<()>>,
+    video_updates: Option<video_updates::VideoUpdates>,
     power: power::PlaybackPower,
     emby: EmbyPlaybackContext,
     report_effects: reporting::ReportingEffects,

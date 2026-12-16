@@ -42,6 +42,14 @@ pub unsafe trait DmaBufOutput: Send + Sync {
 /// in GENERAL and signals `done` only after the last read and ownership barrier.
 /// No further use is allowed until a successful acquire.
 pub unsafe trait DmaBufTarget: Any + Send + Sync {
+    /// Called on the video worker after import, before publishing any lease.
+    /// Return false while the initial acquisition is pending, without waiting.
+    /// On error the worker retires the slot and retries the input as BGRA.
+    /// Synchronous sinks are ready as soon as import succeeds.
+    fn poll_import(&self) -> Result<bool> {
+        Ok(true)
+    }
+
     fn release(&mut self, done: u64) -> Result<()>;
     fn acquire(&mut self, ready: u64) -> Result<()>;
 }

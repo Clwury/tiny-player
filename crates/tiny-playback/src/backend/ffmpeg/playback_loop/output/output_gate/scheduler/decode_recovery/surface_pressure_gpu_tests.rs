@@ -211,7 +211,7 @@ fn render_next_frame(
         height: 180,
     };
     let pixels = renderer
-        .tone_map_dmabuf_to_bgra8(input, size, size)
+        .tone_map_dmabuf_to_bgra8(input, size, size, &mut Default::default())
         .unwrap();
     assert_eq!(pixels.len(), 320 * 180 * 4);
     assert!(

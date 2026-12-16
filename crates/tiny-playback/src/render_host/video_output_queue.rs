@@ -1,6 +1,6 @@
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 
@@ -162,6 +162,7 @@ impl RenderBackpressure {
 
 #[derive(Default)]
 struct VideoOutputQueueState {
+    presenter_wakeup: Option<Weak<dyn Fn() + Send + Sync>>,
     active_session_id: PlaybackSessionId,
     presentation_generation: u64,
     frames: VecDeque<DecodedFrame>,
@@ -185,6 +186,24 @@ struct VulkanPrewarmState {
 }
 
 impl VideoOutputQueue {
+    pub(crate) fn set_presenter_wakeup(&self, wakeup: Weak<dyn Fn() + Send + Sync>) {
+        let mut state = self.inner.lock().expect("video output queue poisoned");
+        state.presenter_wakeup = Some(wakeup);
+    }
+
+    pub(crate) fn wake_presenter(&self) {
+        let wakeup = self
+            .inner
+            .lock()
+            .expect("video output queue poisoned")
+            .presenter_wakeup
+            .as_ref()
+            .and_then(Weak::upgrade);
+        if let Some(wakeup) = wakeup {
+            wakeup();
+        }
+    }
+
     pub fn buffer_pool(&self) -> FrameBufferPool {
         self.inner
             .lock()
@@ -197,10 +216,12 @@ impl VideoOutputQueue {
         let mut state = self.inner.lock().expect("video output queue poisoned");
         let buffer_pool = state.buffer_pool.clone();
         let render_backpressure = state.render_backpressure;
+        let presenter_wakeup = state.presenter_wakeup.take();
         let presentation_generation = state.presentation_generation.wrapping_add(1);
         let retired = std::mem::replace(
             &mut *state,
             VideoOutputQueueState {
+                presenter_wakeup,
                 active_session_id: session_id,
                 presentation_generation,
                 frames: VecDeque::new(),
@@ -398,10 +419,14 @@ impl VideoOutputQueue {
             }
         }
         state.frames.push_back(frame);
+        let wakeup = state.presenter_wakeup.as_ref().and_then(Weak::upgrade);
         let active_session_id = state.active_session_id;
         let queued_frames = state.frames.len();
         let dropped_frames = state.dropped_frames;
         drop(state);
+        if let Some(wakeup) = wakeup {
+            wakeup();
+        }
         // Returning VA surfaces or Vulkan images may enter driver locks.
         drop(evicted);
         log_video_output_queue_push_timing(VideoOutputQueuePushTiming {
@@ -475,6 +500,8 @@ impl VideoOutputQueue {
             pending_device: Some(device),
             result: None,
         });
+        drop(state);
+        self.wake_presenter();
         Some(ticket)
     }
 
@@ -571,6 +598,7 @@ impl VideoOutputQueue {
         let mut state = self.inner.lock().expect("video output queue poisoned");
         let buffer_pool = state.buffer_pool.clone();
         *state = VideoOutputQueueState {
+            presenter_wakeup: state.presenter_wakeup.take(),
             buffer_pool,
             ..VideoOutputQueueState::default()
         };

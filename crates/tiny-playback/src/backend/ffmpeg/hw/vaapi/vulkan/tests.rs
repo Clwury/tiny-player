@@ -360,12 +360,12 @@ fn dmabuf_pool_reconfiguration_releases_gpu_resources_and_file_descriptors() {
                     descriptor.layers[1].format = 0;
                     assert!(
                         renderer
-                            .tone_map_dmabuf_to_bgra8(&input, size, size)
+                            .tone_map_dmabuf_to_bgra8(&input, size, size, &mut Default::default())
                             .is_err()
                     );
                 } else {
                     let pixels = renderer
-                        .tone_map_dmabuf_to_bgra8(&input, size, size)
+                        .tone_map_dmabuf_to_bgra8(&input, size, size, &mut Default::default())
                         .unwrap();
                     assert_eq!(pixels.len(), 60 * 48 * 4);
                 }

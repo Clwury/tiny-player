@@ -306,6 +306,7 @@ impl Slot {
         gpu: ffi::pl_gpu,
         _size: RenderSize,
         output: &dyn Output,
+        timing: &mut RenderTiming,
     ) -> Result<Frame> {
         let hold = ffi::pl_vulkan_hold_params {
             tex: self.texture,
@@ -317,10 +318,12 @@ impl Slot {
                 value: self.ready,
             },
         };
+        timing.enter(Stage::VulkanHold);
         ensure!(
             unsafe { ffi::pl_vulkan_hold_ex(gpu, &hold) },
             "D3D11 handoff failed"
         );
+        timing.enter(Stage::OutputAcquire);
         let target = Arc::get_mut(&mut self.target).context("D3D11 texture still leased")?;
         // SAFETY: hold_ex submitted the GENERAL transition and timeline signal.
         unsafe { target.publish(self.ready)? };

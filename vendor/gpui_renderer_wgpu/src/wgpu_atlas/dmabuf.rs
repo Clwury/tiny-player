@@ -7,6 +7,7 @@ use std::{
     any::Any,
     os::fd::{AsRawFd, IntoRawFd, OwnedFd},
     sync::atomic::AtomicU64,
+    time::Instant,
 };
 use wgpu::hal::{self, api::Vulkan};
 
@@ -100,6 +101,22 @@ impl DmaBufImporter {
     /// producer must hand off the image in GENERAL to EXTERNAL at `ready` and
     /// may not reuse it until a subsequent release.
     pub unsafe fn import(&self, desc: DmaBufDescriptor, ready: u64) -> Result<DmaBufTexture> {
+        let mut pending = unsafe { self.begin_import(desc, ready)? };
+        pending
+            .finish(IMPORT_TIMEOUT)?
+            .context("initial DMA-BUF acquisition timed out")
+    }
+
+    /// Submit the acquire without waiting for the producer or window queue.
+    ///
+    /// # Safety
+    /// The same image, timeline and exclusive handoff contract as [Self::import]
+    /// applies until the pending import or its resulting texture is retired.
+    pub unsafe fn begin_import(
+        &self,
+        desc: DmaBufDescriptor,
+        ready: u64,
+    ) -> Result<PendingDmaBufTexture> {
         let limit = self.device.limits().max_texture_dimension_2d;
         ensure!(
             (1..=limit).contains(&desc.width) && (1..=limit).contains(&desc.height),
@@ -203,29 +220,42 @@ impl DmaBufImporter {
             (image, sync)
         };
         let raw_image = unsafe { image.raw_handle() };
-        // wgpu's initial state and cleared flag must already be true at wrap
-        // time. Only the first import waits, never a redraw or slot reuse.
-        let result = self
-            .transfer(&sync, raw_image, ready, true)
-            .and_then(|index| {
-                self.device
-                    .poll(wgpu::PollType::Wait {
-                        submission_index: Some(index),
-                        timeout: Some(Duration::from_secs(5)),
-                    })
-                    .context("initial DMA-BUF acquisition failed")
-            });
-        if let Err(error) = result {
-            // Timing out does not cancel the barrier. Retire the HAL image
-            // only once it can no longer be used by that submission.
-            self.retire(move || unsafe {
-                use wgpu::hal::Device as _;
-                if let Some(device) = sync.device.as_hal::<Vulkan>() {
-                    device.destroy_texture(image);
-                }
-            });
-            return Err(error);
-        }
+        let submission = match self.transfer(&sync, raw_image, ready, true) {
+            Ok(submission) => submission,
+            Err(error) => {
+                self.retire_image(image, sync);
+                return Err(error);
+            }
+        };
+        Ok(PendingDmaBufTexture {
+            importer: self.clone(),
+            sync,
+            image: Some(image),
+            size,
+            submission,
+            started: Instant::now(),
+        })
+    }
+
+    fn retire_image(&self, image: hal::vulkan::Texture, sync: Arc<Timeline>) {
+        self.retire(move || unsafe {
+            use wgpu::hal::Device as _;
+            if let Some(device) = sync.device.as_hal::<Vulkan>() {
+                device.destroy_texture(image);
+            }
+        });
+    }
+
+    fn register(
+        &self,
+        image: hal::vulkan::Texture,
+        size: wgpu::Extent3d,
+        sync: Arc<Timeline>,
+    ) -> Result<DmaBufTexture> {
+        let raw_image = unsafe { image.raw_handle() };
+        // The exact acquire submission has completed. Both the RESOURCE
+        // layout and the producer's writes are now valid at wrap time.
+        let format = wgpu::TextureFormat::Bgra8Unorm;
         let texture = unsafe {
             self.device.create_texture_from_hal::<Vulkan>(
                 image,
@@ -440,6 +470,59 @@ struct Timeline {
 impl Drop for Timeline {
     fn drop(&mut self) {
         unsafe { self.raw.destroy_semaphore(self.semaphore, None) }
+    }
+}
+
+const IMPORT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Owns the raw image until the first EXTERNAL acquire has completed.
+/// No atlas tile exists while this handoff is in flight.
+pub struct PendingDmaBufTexture {
+    importer: DmaBufImporter,
+    sync: Arc<Timeline>,
+    image: Option<hal::vulkan::Texture>,
+    size: wgpu::Extent3d,
+    submission: wgpu::SubmissionIndex,
+    started: Instant,
+}
+
+impl PendingDmaBufTexture {
+    /// Poll the initial acquire without waiting for any GPU work. Stop polling
+    /// after the first texture or error. Dropping at any time is safe.
+    pub fn try_finish(&mut self) -> Result<Option<DmaBufTexture>> {
+        self.finish(Duration::ZERO)
+    }
+
+    fn finish(&mut self, timeout: Duration) -> Result<Option<DmaBufTexture>> {
+        // PollType::Poll alone cannot tell whether this particular barrier
+        // has completed when other windows keep submitting to the queue.
+        match self.importer.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(self.submission.clone()),
+            timeout: Some(timeout),
+        }) {
+            Err(wgpu::PollError::Timeout) if self.started.elapsed() < IMPORT_TIMEOUT => {
+                return Ok(None);
+            }
+            result => {
+                result.context("initial DMA-BUF acquisition failed")?;
+            }
+        }
+        let image = self
+            .image
+            .take()
+            .context("DMA-BUF import already consumed")?;
+        self.importer
+            .register(image, self.size, self.sync.clone())
+            .map(Some)
+    }
+}
+
+impl Drop for PendingDmaBufTexture {
+    fn drop(&mut self) {
+        // Cancellation and timeout do not cancel a submitted barrier.
+        if let Some(image) = self.image.take() {
+            self.importer.retire_image(image, self.sync.clone());
+        }
     }
 }
 
