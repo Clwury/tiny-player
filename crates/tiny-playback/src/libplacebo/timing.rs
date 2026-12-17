@@ -87,6 +87,8 @@ pub(crate) struct RenderTiming {
     stage: Stage,
     elapsed: [Duration; STAGES],
     import_idle: Duration,
+    input_queue_depth: usize,
+    input_queue_wait: bool,
     per_frame: bool,
     sample_gpu: bool,
     pub(super) measure_gpu: bool,
@@ -132,6 +134,16 @@ impl RenderTiming {
 
     pub(crate) fn active_duration(&self, start: Instant, end: Instant) -> Duration {
         end.duration_since(start).saturating_sub(self.import_idle)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn record_input_queue(&mut self, depth: usize, wait: bool) {
+        self.input_queue_depth = depth;
+        self.input_queue_wait = wait;
+    }
+
+    pub(super) fn previous_input_busy(&self) -> bool {
+        self.input_queue_depth > 1
     }
 
     fn switch(&mut self, next: Stage, now: Instant) {
@@ -199,6 +211,9 @@ pub(crate) struct RenderStats {
     sums: [Duration; STAGES],
     max: Duration,
     import_idle: Duration,
+    input_queue_max: usize,
+    input_queue_busy: u32,
+    input_queue_waits: u32,
 }
 
 impl RenderStats {
@@ -233,6 +248,9 @@ impl RenderStats {
         self.last_pts_ns = pts_ns;
         self.frames += 1;
         self.import_idle += timing.import_idle;
+        self.input_queue_max = self.input_queue_max.max(timing.input_queue_depth);
+        self.input_queue_busy += u32::from(timing.previous_input_busy());
+        self.input_queue_waits += u32::from(timing.input_queue_wait);
         self.max = self.max.max(timing.elapsed.iter().sum());
         for (sum, sample) in self.sums.iter_mut().zip(timing.elapsed) {
             *sum += sample;
@@ -267,6 +285,9 @@ impl RenderStats {
             pl_render_image_ms = avg(Stage::RenderImage),
             input_release_ms = avg(Stage::InputRelease),
             pl_tex_poll_wait_ms = avg(Stage::TexPoll),
+            input_queue_max = self.input_queue_max,
+            input_queue_busy = self.input_queue_busy,
+            input_queue_waits = self.input_queue_waits,
             pl_vulkan_hold_ms = avg(Stage::VulkanHold),
             output_import_ms = avg(Stage::OutputImport),
             output_import_pending_ms = ms(self.import_idle),

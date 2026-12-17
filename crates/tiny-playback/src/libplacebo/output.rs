@@ -50,8 +50,9 @@ pub(super) struct OutputPool {
     cached: Vec<(RenderSize, Vec<Slot>)>,
     key: Option<(u64, RenderSize)>,
     disabled: Option<u64>,
-    // Keep at most one decoder surface until the next render. It can then
-    // usually retire without waiting for the producer queue to go idle.
+    #[cfg(target_os = "linux")]
+    pending_inputs: std::collections::VecDeque<dmabuf::DmaBufTextures>,
+    #[cfg(target_os = "windows")]
     previous_input: Option<dmabuf::DmaBufSourceFrame>,
 }
 
@@ -64,6 +65,9 @@ impl OutputPool {
             self.cached.clear();
         }
         self.slots.clear();
+        #[cfg(target_os = "linux")]
+        self.pending_inputs.clear();
+        #[cfg(target_os = "windows")]
         self.previous_input.take();
         self.key = None;
     }
@@ -203,6 +207,8 @@ impl LibplaceboToneMapper {
             return Ok(self.disable_output(epoch, error));
         }
         let target = unsafe { self.target_frame(size, slot.texture()) };
+        #[cfg(target_os = "linux")]
+        let mut submitted_input = None;
         timing.enter(Stage::Input);
         let rendered = unsafe {
             match &input.pixels {
@@ -214,6 +220,13 @@ impl LibplaceboToneMapper {
                     let source = self.import_dmabuf_source_frame(dmabuf, input.size, timing)?;
                     let rendered =
                         timing.render_image(self.renderer, &source.frame, &target, scaling);
+                    #[cfg(target_os = "linux")]
+                    {
+                        // pl_render_image has consumed the frame metadata.
+                        // Only the imported planes and the VA lease remain.
+                        submitted_input = Some(source.textures);
+                    }
+                    #[cfg(target_os = "windows")]
                     if let Some(previous) = self.output.previous_input.replace(source) {
                         timing.enter(Stage::InputRelease);
                         previous.retire(timing);
@@ -243,6 +256,12 @@ impl LibplaceboToneMapper {
         }
         match slot.present(self.gpu, size, output, timing) {
             Ok(frame) => {
+                // Even a zero-timeout Vulkan poll can flush queued commands.
+                // Submit the output timeline signal before probing old inputs.
+                #[cfg(target_os = "linux")]
+                if submitted_input.is_some() || self.has_pending_inputs() {
+                    dmabuf::retire_inputs(&mut self.output.pending_inputs, submitted_input, timing);
+                }
                 timing.enter(Stage::Other);
                 if self.output.slots.is_empty() && available.is_none() {
                     tracing::info!(
@@ -253,13 +272,27 @@ impl LibplaceboToneMapper {
                     );
                 }
                 #[cfg(target_os = "linux")]
-                self.output
-                    .scaler
-                    .observe(started.elapsed(), timing.gpu_time);
+                self.output.scaler.observe(
+                    started.elapsed(),
+                    timing.gpu_time,
+                    timing.previous_input_busy(),
+                );
                 self.output.slots.push(slot);
                 Ok(Some(frame))
             }
             Err(error) => Ok(self.disable_output(epoch, error)),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn has_pending_inputs(&self) -> bool {
+        !self.output.pending_inputs.is_empty()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn poll_inputs(&mut self, timing: &mut RenderTiming) {
+        if self.has_pending_inputs() {
+            dmabuf::retire_inputs(&mut self.output.pending_inputs, None, timing);
         }
     }
 

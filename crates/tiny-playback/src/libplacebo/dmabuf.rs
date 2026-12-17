@@ -1,10 +1,12 @@
 use super::*;
 use crate::render_host::{DmaBufVideoFrame, FfmpegFrameRef};
+#[cfg(target_os = "linux")]
+use std::collections::VecDeque;
 
 pub(super) struct DmaBufSourceFrame {
     pub(super) frame: ffi::pl_frame,
     _dovi_metadata: Option<Box<ffi::pl_dovi_metadata>>,
-    textures: DmaBufTextures,
+    pub(super) textures: DmaBufTextures,
 }
 
 impl DmaBufSourceFrame {
@@ -13,7 +15,7 @@ impl DmaBufSourceFrame {
     }
 }
 
-struct DmaBufTextures {
+pub(super) struct DmaBufTextures {
     gpu: ffi::pl_gpu,
     textures: Vec<ffi::pl_tex>,
     // Exported FDs and the VA surface must outlive all GPU references.
@@ -31,16 +33,76 @@ impl Drop for DmaBufTextures {
 
 impl DmaBufTextures {
     fn release(&mut self, timing: &mut RenderTiming) {
-        unsafe {
-            // VA owns the memory behind these imports. Wait only if this
-            // source is still referenced, before returning its AVFrame.
-            for mut texture in self.textures.drain(..) {
-                timing.enter(Stage::TexPoll);
-                while ffi::pl_tex_poll(self.gpu, texture, u64::MAX) {}
-                timing.enter(Stage::InputRelease);
-                ffi::pl_tex_destroy(self.gpu, &mut texture);
-            }
+        timing.enter(Stage::TexPoll);
+        for &texture in &self.textures {
+            while unsafe { ffi::pl_tex_poll(self.gpu, texture, u64::MAX) } {}
         }
+        self.destroy_idle(timing);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn try_release(&mut self, timing: &mut RenderTiming) -> bool {
+        timing.enter(Stage::TexPoll);
+        // The planes can share a VA surface. Keep the whole AVFrame alive
+        // until every plane is idle.
+        if self
+            .textures
+            .iter()
+            .any(|&texture| unsafe { ffi::pl_tex_poll(self.gpu, texture, 0) })
+        {
+            timing.enter(Stage::InputRelease);
+            return false;
+        }
+        self.destroy_idle(timing);
+        true
+    }
+
+    fn destroy_idle(&mut self, timing: &mut RenderTiming) {
+        timing.enter(Stage::InputRelease);
+        for mut texture in self.textures.drain(..) {
+            unsafe { ffi::pl_tex_destroy(self.gpu, &mut texture) };
+        }
+    }
+}
+
+// Include the most recent submission. Mapped frames count towards the
+// decoder's eight-surface admission limit even after leaving the VO queue.
+#[cfg(target_os = "linux")]
+const MAX_PENDING_INPUTS: usize = 2;
+
+#[cfg(target_os = "linux")]
+fn collect_inputs<T>(
+    pending: &mut VecDeque<T>,
+    submitted: Option<T>,
+    mut release_ready: impl FnMut(&mut T) -> bool,
+) -> Option<T> {
+    // Different queues may complete out of order. Reclaim all idle inputs
+    // before deciding whether we have to wait for the oldest busy one.
+    pending.retain_mut(|input| !release_ready(input));
+    let submitted = submitted?;
+    let oldest = if pending.len() == MAX_PENDING_INPUTS {
+        pending.pop_front()
+    } else {
+        None
+    };
+    pending.push_back(submitted);
+    oldest
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn retire_inputs(
+    pending: &mut VecDeque<DmaBufTextures>,
+    submitted: Option<DmaBufTextures>,
+    timing: &mut RenderTiming,
+) {
+    let submitting = submitted.is_some();
+    timing.enter(Stage::InputRelease);
+    let oldest = collect_inputs(pending, submitted, |input| input.try_release(timing));
+    if submitting {
+        timing.record_input_queue(pending.len(), oldest.is_some());
+    }
+    if let Some(mut input) = oldest {
+        input.release(timing);
     }
 }
 

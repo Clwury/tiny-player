@@ -20,7 +20,11 @@ fn fullscreen() -> Playback {
 fn sample(controller: &mut Controller, frames: usize, gpu_ms: Option<u64>) -> Scaling {
     for _ in 0..frames {
         controller.select_mode(Mode::Auto, fullscreen(), SOURCE, TARGET, 0);
-        controller.observe(Duration::from_millis(1), gpu_ms.map(Duration::from_millis));
+        controller.observe(
+            Duration::from_millis(1),
+            gpu_ms.map(Duration::from_millis),
+            false,
+        );
     }
     controller.select_mode(Mode::Auto, fullscreen(), SOURCE, TARGET, 0)
 }
@@ -48,7 +52,11 @@ fn untimed_previews_do_not_assume_a_frame_rate() {
             controller.select_mode(Mode::Auto, playback, SOURCE, TARGET, 0),
             Scaling::Performance
         );
-        controller.observe(Duration::from_millis(1), Some(Duration::from_millis(4)));
+        controller.observe(
+            Duration::from_millis(1),
+            Some(Duration::from_millis(4)),
+            false,
+        );
     }
     assert_eq!(sample(&mut controller, 20, Some(10)), Scaling::Balanced);
 }
@@ -58,10 +66,10 @@ fn isolated_spikes_do_not_reduce_quality_and_recovery_after_overload_is_slow() {
     let mut controller = Controller::default();
     assert_eq!(sample(&mut controller, 70, Some(10)), Scaling::Quality);
     let slow = Duration::from_millis(42);
-    controller.observe(slow, Some(slow));
+    controller.observe(slow, Some(slow), false);
     assert_eq!(sample(&mut controller, 1, Some(12)), Scaling::Quality);
-    controller.observe(slow, Some(slow));
-    controller.observe(slow, Some(slow));
+    controller.observe(slow, Some(slow), false);
+    controller.observe(slow, Some(slow), false);
     assert_eq!(sample(&mut controller, 124, Some(10)), Scaling::Balanced);
     assert_eq!(sample(&mut controller, 1, Some(10)), Scaling::Quality);
     assert_eq!(sample(&mut controller, 20, Some(42)), Scaling::Performance);
@@ -151,9 +159,34 @@ fn simulate(
         controller.observe(
             Duration::from_millis(1),
             Some(Duration::from_millis(gpu_ms)),
+            false,
         );
     }
     controller.output_size(playback, SOURCE, target, 0)
+}
+
+#[test]
+fn sustained_busy_inputs_and_high_gpu_load_detect_overload_without_worker_stalls() {
+    let mut controller = Controller::default();
+    let mut sample = |frames, busy, gpu_ms: Option<u64>| {
+        for _ in 0..frames {
+            controller.select_mode(Mode::Auto, fullscreen(), SOURCE, SOURCE, 0);
+            controller.observe(
+                Duration::from_micros(400),
+                gpu_ms.map(Duration::from_millis),
+                busy,
+            );
+        }
+        controller.output_size(fullscreen(), SOURCE, SOURCE, 0)
+    };
+    // Budget is 40 ms. Neither signal alone should reduce the native size.
+    assert_eq!(sample(20, true, Some(30)), SOURCE);
+    assert_eq!(sample(20, false, Some(36)), SOURCE);
+    assert_eq!(sample(20, true, None), SOURCE);
+    assert_eq!(sample(1, true, Some(36)), SOURCE);
+    assert_eq!(sample(1, false, Some(36)), SOURCE);
+    assert_eq!(sample(8, true, Some(36)), SOURCE);
+    assert_eq!(sample(1, true, Some(36)).width, 3200);
 }
 
 #[test]

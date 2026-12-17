@@ -1,5 +1,38 @@
 use super::*;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn busy_inputs_keep_their_leases_and_only_the_oldest_can_force_a_wait() {
+    let mut pending = VecDeque::new();
+    for id in 1..=2 {
+        assert_eq!(collect_inputs(&mut pending, Some(id), |_| false), None);
+    }
+    // Idle polling must never force a wait, even at the limit.
+    assert_eq!(collect_inputs(&mut pending, None, |_| false), None);
+    assert_eq!(pending, [1, 2]);
+    for id in 3..=32 {
+        let wait = collect_inputs(&mut pending, Some(id), |_| false);
+        assert_eq!(wait, Some(id - 2));
+        assert_eq!(pending, [id - 1, id]);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn idle_planes_are_reclaimed_out_of_order_before_applying_backpressure() {
+    let mut pending = VecDeque::from([1, 2]);
+    let mut polls = Vec::new();
+    let wait = collect_inputs(&mut pending, Some(3), |input| {
+        polls.push(*input);
+        *input == 2
+    });
+    assert_eq!(polls, [1, 2], "do not poll the new submission");
+    assert_eq!(wait, None);
+    assert_eq!(pending, [1, 3]);
+    assert_eq!(collect_inputs(&mut pending, None, |_| true), None);
+    assert!(pending.is_empty());
+}
+
 #[test]
 fn va_driver_chroma_fourcc_aliases_use_the_same_component_layout() {
     for (format, aliases, expected) in [

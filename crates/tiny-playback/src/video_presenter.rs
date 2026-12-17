@@ -439,6 +439,8 @@ enum VideoRenderWork {
     #[cfg(target_os = "linux")]
     PollImports,
     #[cfg(target_os = "linux")]
+    PollInputs,
+    #[cfg(target_os = "linux")]
     DiscardImports,
     Prewarm {
         ticket: VulkanPrewarmTicket,
@@ -479,7 +481,16 @@ impl VideoRenderWorker {
                 let mut frame_number = 0_u64;
                 #[cfg(target_os = "linux")]
                 let mut pending = VecDeque::<Completion>::new();
-                while let Some(work) = worker_state.take_work() {
+                loop {
+                    #[cfg(target_os = "linux")]
+                    let poll_inputs = tone_mapper
+                        .as_ref()
+                        .is_some_and(LibplaceboToneMapper::has_pending_inputs);
+                    #[cfg(not(target_os = "linux"))]
+                    let poll_inputs = false;
+                    let Some(work) = worker_state.take_work(poll_inputs) else {
+                        break;
+                    };
                     let completed = match work {
                         VideoRenderWork::Render(request) => {
                             frame_number = frame_number.wrapping_add(1);
@@ -520,6 +531,13 @@ impl VideoRenderWorker {
                                 continue;
                             }
                             pending.pop_front().unwrap()
+                        }
+                        #[cfg(target_os = "linux")]
+                        VideoRenderWork::PollInputs => {
+                            if let Some(mapper) = &mut tone_mapper {
+                                mapper.poll_inputs(&mut RenderTiming::default());
+                            }
+                            continue;
                         }
                         #[cfg(target_os = "linux")]
                         VideoRenderWork::DiscardImports => {
@@ -744,7 +762,9 @@ impl VideoRenderState {
         slot.rendering = false;
     }
 
-    fn take_work(&self) -> Option<VideoRenderWork> {
+    fn take_work(&self, poll_inputs: bool) -> Option<VideoRenderWork> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = poll_inputs;
         let mut slot = self.slot.lock().expect("video render worker poisoned");
         loop {
             if slot.shutdown {
@@ -769,19 +789,28 @@ impl VideoRenderState {
             }
             slot.rendering = false;
             #[cfg(target_os = "linux")]
-            if slot.pending_imports != 0 && slot.ready_results == 0 {
-                // Only new slots need polling. Sleep interruptibly so new
-                // work, discard and shutdown take priority over the timer.
+            let poll_imports = slot.pending_imports != 0 && slot.ready_results == 0;
+            #[cfg(target_os = "linux")]
+            if poll_inputs || poll_imports {
+                // Rendering collects completed inputs. After pause or EOF
+                // release the last VA surfaces without waiting for a new
+                // frame. Pending output delivery takes priority.
+                let delay = Duration::from_millis(if poll_imports { 1 } else { 50 });
                 let (next, timeout) = self
                     .ready
-                    .wait_timeout(slot, Duration::from_millis(1))
+                    .wait_timeout(slot, delay)
                     .expect("video render worker poisoned");
                 if timeout.timed_out()
                     && !next.shutdown
                     && !next.discard_imports
                     && next.requests.is_empty()
+                    && next.prewarm_request.is_none()
                 {
-                    return Some(VideoRenderWork::PollImports);
+                    return Some(if poll_imports {
+                        VideoRenderWork::PollImports
+                    } else {
+                        VideoRenderWork::PollInputs
+                    });
                 }
                 slot = next;
                 continue;
@@ -938,6 +967,12 @@ fn render_bgra_frame(
     request: VideoRenderRequest,
     timing: &mut RenderTiming,
 ) -> Result<BgraImage> {
+    // A long run of fallback frames may never leave the worker idle.
+    #[cfg(target_os = "linux")]
+    if let Some(mapper) = tone_mapper {
+        mapper.poll_inputs(timing);
+        timing.enter(Stage::Other);
+    }
     let frame_pts = request.frame.pts;
 
     match request.frame.pixels {
@@ -1200,7 +1235,7 @@ mod tests {
         presenter.render_worker.results = result_rx;
         presenter.render_worker.handle = Some(thread::spawn(move || {
             assert!(matches!(
-                state.take_work(),
+                state.take_work(false),
                 Some(VideoRenderWork::Render(_))
             ));
             started_tx.send(()).unwrap();
@@ -1213,7 +1248,7 @@ mod tests {
                     frame: Err("test render finished".into()),
                 })
                 .unwrap();
-            assert!(state.take_work().is_none());
+            assert!(state.take_work(false).is_none());
         }));
         presenter
             .render_worker
@@ -1300,7 +1335,7 @@ mod tests {
     }
 
     fn take_render_generation(state: &VideoRenderState) -> u64 {
-        match state.take_work() {
+        match state.take_work(false) {
             Some(VideoRenderWork::Render(request)) => request.generation,
             Some(_) => panic!("unexpected non-render work"),
             None => panic!("expected render work"),
@@ -1496,7 +1531,7 @@ mod tests {
         state.consume_ready_result();
         assert!(!state.can_accept_render());
         assert!(matches!(
-            state.take_work(),
+            state.take_work(false),
             Some(VideoRenderWork::PollImports)
         ));
         state.finish_render(Duration::ZERO, None, "DRM PRIME", None);
@@ -1516,11 +1551,43 @@ mod tests {
             VideoRenderEnqueueResult::Queued
         );
         assert!(matches!(
-            state.take_work(),
+            state.take_work(false),
             Some(VideoRenderWork::DiscardImports)
         ));
         assert_eq!(take_render_generation(&state), 2);
         assert_eq!(state.snapshot().pending_requests, 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn input_retirement_runs_when_idle_without_stalling_render_or_output_delivery() {
+        let state = render_state(false);
+        assert!(matches!(
+            state.take_work(true),
+            Some(VideoRenderWork::PollInputs)
+        ));
+        assert!(state.can_accept_render());
+        assert_eq!(
+            state.enqueue_render(test_render_request(2)),
+            VideoRenderEnqueueResult::Queued
+        );
+        assert!(matches!(
+            state.take_work(true),
+            Some(VideoRenderWork::Render(_))
+        ));
+        state.defer_render(false);
+        assert!(matches!(
+            state.take_work(true),
+            Some(VideoRenderWork::PollImports)
+        ));
+        state.finish_render(Duration::ZERO, None, "DRM PRIME", None);
+        assert!(matches!(
+            state.take_work(true),
+            Some(VideoRenderWork::PollInputs)
+        ));
+        assert_eq!(state.snapshot().ready_results, 1);
+        state.slot.lock().unwrap().shutdown = true;
+        assert!(state.take_work(true).is_none());
     }
 
     #[test]

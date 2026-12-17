@@ -139,7 +139,7 @@ impl Controller {
         self.run.is_some()
     }
 
-    pub(super) fn observe(&mut self, worker: Duration, gpu: Option<Duration>) {
+    pub(super) fn observe(&mut self, worker: Duration, gpu: Option<Duration>, input_busy: bool) {
         let Some(run) = self.run.as_mut() else { return };
         // Startup previews and forced refreshes have no normal deadline.
         let Some(budget) = run.budget else { return };
@@ -149,10 +149,18 @@ impl Controller {
             run.gpu_load = Some(run.gpu_load.map_or(load, |avg| avg * 0.8 + load * 0.2));
         }
         // Worker and GPU time overlap. Summing them would count waits twice.
-        if run.downscale_if_needed(budget, worker, gpu) {
+        // With asynchronous retirement the worker can submit on time while
+        // the compositor falls behind. A busy previous input corroborates
+        // high GPU load, but short submission intervals alone do not.
+        let busy =
+            input_busy && gpu.is_some() && run.gpu_load.is_some_and(|load| load >= TARGET_LOAD);
+        if run.downscale_if_needed(budget, worker, gpu, busy) {
             return;
         }
-        if worker_load >= 1.0 || (gpu.is_some() && run.gpu_load.is_some_and(|load| load >= 0.95)) {
+        if busy
+            || worker_load >= 1.0
+            || (gpu.is_some() && run.gpu_load.is_some_and(|load| load >= 0.95))
+        {
             run.stable = Duration::ZERO;
             run.slow += 1;
             if run.slow >= 2 {
@@ -205,6 +213,7 @@ impl Run {
         budget: Duration,
         worker: Duration,
         gpu: Option<Duration>,
+        busy: bool,
     ) -> bool {
         if !self.adaptive_size
             || self.scale_sixths == MIN_SCALE
@@ -214,7 +223,7 @@ impl Run {
         }
         // A late allocation or isolated timestamp must not cost a size step.
         let step = budget.min(Duration::from_millis(50));
-        if worker < budget && gpu.is_none_or(|duration| duration < budget) {
+        if !busy && worker < budget && gpu.is_none_or(|duration| duration < budget) {
             self.pressure = self.pressure.saturating_sub(step);
             return false;
         }

@@ -111,6 +111,30 @@ fn stage_means_include_both_plane_waits_without_counting_them_twice() {
     assert_eq!(fields["render_max_ms"], "38.0");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn input_retirement_reports_peak_depth_and_blocking_count_per_window() {
+    let events = capture_events(|| {
+        let mut stats = RenderStats::default();
+        let now = Instant::now();
+        for (depth, wait) in [(1, false), (2, false), (2, true), (2, true), (1, false)] {
+            let mut timing = RenderTiming::new(now, 2);
+            timing.record_input_queue(depth, wait);
+            assert_eq!(timing.previous_input_busy(), depth == 2);
+            stats.record(timing, now, PATH, None);
+        }
+        stats.flush();
+        frame(&mut stats, PATH, 1, &[]);
+        stats.flush();
+    });
+    assert_eq!(events[0].fields["input_queue_max"], "2");
+    assert_eq!(events[0].fields["input_queue_busy"], "3");
+    assert_eq!(events[0].fields["input_queue_waits"], "2");
+    assert_eq!(events[1].fields["input_queue_max"], "0");
+    assert_eq!(events[1].fields["input_queue_busy"], "0");
+    assert_eq!(events[1].fields["input_queue_waits"], "0");
+}
+
 #[test]
 fn resize_new_slot_fallback_and_disabled_logging_split_windows() {
     let events = capture_events(|| {

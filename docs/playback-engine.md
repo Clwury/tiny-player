@@ -120,6 +120,7 @@ Linux 性能路径 `HardwareDecodeMode::ForceVaapiVulkan`（配置值 `force_vaa
 
 - 从 VA-API 设备派生 Vulkan 设备并预热 libplacebo。通过 FFmpeg 的 `READ | DIRECT` 将 VA surface 映射为 DRM PRIME，保留 AVFrame 引用。
 - [输入适配器](../crates/tiny-playback/src/libplacebo/dmabuf.rs) 检查 NV12/P010 的平面格式、对象、偏移、行跨度及 modifier。线性平面还检查最后一行能否放入对象。libplacebo 逐平面导入，完成读取后才能归还 VA surface。
+- Linux 共享输出提交时间线信号后，在渲染线程上用 `pl_tex_poll(..., 0)` 检查先前的输入。所有平面都空闲后才销毁纹理并释放对应的 AVFrame 引用。待回收队列最多保留两帧，含当前提交。若两帧仍忙且有新提交，只等待最早的一帧。暂停或播放结束后，线程每空闲 50 ms 检查一次，队列清空后停止定时唤醒。清理输出池、部分导入失败和销毁设备时仍同步保证资源安全。
 - 队列持有 GPU 帧及 VA surface；映射 AVFrame 附带引用计数租约，跨解码、准备、调度、呈现队列和渲染器统计实际存活映射。达到 8 帧后暂停送包，释放最后一个引用后恢复；控制命令不受此背压阻止。额外 surface 预留为 16，使用单解码线程，为 DPB、最多 4 个已送包和异步输出留出空间，兼容 NVIDIA VA-API 的 32 个解码 picture 限制；回传模式仍为 6。HEVC 重开保持 GPU 映射模式，并等待派生 Vulkan 设备预热后重放。
 - 直接映射需要 `VK_KHR_external_memory_fd`、`VK_EXT_external_memory_dma_buf` 和 `VK_EXT_image_drm_format_modifier`。强制模式沿用原有的解码错误策略。输出共享失败只影响显示方式。
 
@@ -245,11 +246,13 @@ Linux DMA-BUF 在切屏及全屏播放期间启用按显示截止时间选帧。
 | `slot_begin_ms` | 复用前归还共享纹理，提交同步依赖并准备渲染目标 |
 | `input_prepare_ms`、`dovi_prepare_ms` | 输入的 DRM PRIME 导入、Vulkan 包装或软件帧上传，另计 Dolby Vision 元数据准备 |
 | `pl_render_image_ms` | libplacebo 渲染调用，包含内部提交和同步等待 |
-| `input_release_ms`、`pl_tex_poll_wait_ms` | 归还输入资源，单列正常回收 DMA-BUF 输入时所有平面的轮询耗时 |
+| `input_release_ms`、`pl_tex_poll_wait_ms` | 归还输入资源，单列 DMA-BUF 平面的零超时检查与必要的阻塞等待耗时 |
 | `pl_vulkan_hold_ms` | 交出共享输出图像并提交时间线信号 |
 | `output_import_ms`、`output_acquire_ms` | Linux 首次导入的提交、完成检查及图集登记，后续槽位复用的 GPUI 获取。Windows 发布 D3D11 纹理计入获取阶段 |
 | `pl_tex_download_ms`、`bgra_ms` | CPU 输出的整帧读取、缓冲准备和通道转换 |
 | `other_ms` | 其余工作，包括按需初始化渲染器 |
+
+Linux 的 `DRM PRIME → DMA-BUF` 路径还记录三项组内计数。`input_queue_max` 是提交后待回收输入帧数的最大值。`input_queue_busy` 是仍有旧输入忙碌的提交次数。`input_queue_waits` 是队列满后转入阻塞等待的次数。后两项按帧计数，单帧有多个平面也只计一次。它们与输出丢帧分别统计。空闲期间的回收不占用任何一帧的计时。
 
 `output_import_pending_ms` 单独记录 Linux 异步首次导入期间帧暂停处理的时间，含等待队首交付、线程休眠或处理后续帧的时间。它与其他帧的工作可以重叠，不计入 `render_total_ms`、渲染线程背压或上述阶段合计。单帧日志中两者之和近似从开始处理到结果发布的耗时。同步对照时，等待耗时归入 `output_import_ms`。复测方法见 [首次导入对照](gpui-video-dmabuf.md#首次导入对照)。
 
