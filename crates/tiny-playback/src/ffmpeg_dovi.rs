@@ -2,6 +2,8 @@ use std::{mem, os::raw::c_int, ptr, sync::Arc};
 
 use ffmpeg_sys_next as ffmpeg_ffi;
 
+use crate::ffmpeg_vulkan::{AV_DOVI_MAX_EXT_BLOCKS, AVDOVIDmData, AVDOVIDmLevel1};
+
 // ffmpeg-sys-next does not expose dovi_meta.h, and libplacebo's FFmpeg mapper
 // is static inline. Keep the small ABI shim in one place.
 #[derive(Clone, Debug)]
@@ -48,6 +50,30 @@ impl FfmpegDoviMetadata {
         let color = self.color_metadata()?;
         Some((color.source_min_pq, color.source_max_pq))
     }
+
+    pub(crate) fn level1(&self) -> Option<AVDOVIDmLevel1> {
+        let header = read_unaligned_at::<AvDoviMetadataHeader>(self.as_bytes(), 0)?;
+        level1_from_blocks(self.as_bytes(), header)
+    }
+}
+
+// Like av_dovi_find_level(data, 1), but the side data is an owned byte
+// slice with no alignment guarantee. FFmpeg supplies the stride at runtime.
+fn level1_from_blocks(bytes: &[u8], header: AvDoviMetadataHeader) -> Option<AVDOVIDmLevel1> {
+    let count = usize::try_from(header.num_ext_blocks).ok()?;
+    let stride = header.ext_block_size;
+    let offset = mem::offset_of!(AVDOVIDmData, __bindgen_anon_1);
+    if count > AV_DOVI_MAX_EXT_BLOCKS as usize
+        || header.ext_block_offset < mem::size_of::<AvDoviMetadataHeader>()
+        || stride < offset + mem::size_of::<AVDOVIDmLevel1>()
+    {
+        return None;
+    }
+    let blocks = bytes
+        .get(header.ext_block_offset..)?
+        .get(..stride.checked_mul(count)?)?;
+    let level1 = blocks.chunks_exact(stride).find(|block| block[0] == 1)?;
+    read_unaligned_at(level1, offset)
 }
 
 impl PartialEq for FfmpegDoviMetadata {
@@ -163,3 +189,6 @@ fn read_unaligned_at<T: Copy>(bytes: &[u8], offset: usize) -> Option<T> {
     }
     Some(unsafe { ptr::read_unaligned(bytes.as_ptr().add(offset).cast::<T>()) })
 }
+
+#[cfg(test)]
+mod tests;

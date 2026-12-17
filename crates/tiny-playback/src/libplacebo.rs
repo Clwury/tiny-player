@@ -26,6 +26,8 @@ mod dovi;
 mod ffi;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod output;
+#[cfg(target_os = "linux")]
+pub(crate) mod scaling;
 pub(crate) mod timing;
 mod upload;
 
@@ -230,7 +232,7 @@ impl LibplaceboToneMapper {
             let output_format = self.ensure_target_texture(output_size)?;
             let target = self.target_frame(output_size, self.target_texture);
 
-            if !timing.render_image(self.renderer, source, &target) {
+            if !timing.render_image(self.renderer, source, &target, timing::Scaling::Quality) {
                 return Err(anyhow!("libplacebo 渲染 HDR 视频帧失败"));
             }
 
@@ -258,7 +260,12 @@ impl LibplaceboToneMapper {
 
             timing.enter(Stage::Input);
             let mut vulkan_access = source.release_vulkan_images_for_render(input)?;
-            let rendered = timing.render_image(self.renderer, &source.frame, &target);
+            let rendered = timing.render_image(
+                self.renderer,
+                &source.frame,
+                &target,
+                timing::Scaling::Quality,
+            );
             timing.enter(Stage::InputRelease);
             source.hold_vulkan_images_after_render(self.gpu, &mut vulkan_access)?;
             if !rendered {

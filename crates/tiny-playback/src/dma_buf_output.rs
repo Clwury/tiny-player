@@ -57,6 +57,7 @@ pub unsafe trait DmaBufTarget: Any + Send + Sync {
 /// Holding this lease prevents the renderer from overwriting a displayed frame.
 pub struct DmaBufFrame {
     pub(crate) target: Arc<dyn DmaBufTarget>,
+    pub(crate) size: RenderSize,
     pub(crate) epoch: u64,
     pub(crate) imported: bool,
 }

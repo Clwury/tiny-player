@@ -1,6 +1,26 @@
 use super::*;
 use crate::test_logging::capture_events;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn scaling_overrides_only_local_filters() {
+    let original = render_params(Scaling::Quality);
+    let resize = render_params(Scaling::Balanced);
+    assert_eq!(resize.plane_upscaler, &raw const ffi::pl_filter_bilinear);
+    assert_eq!(resize.upscaler, original.upscaler);
+    assert_eq!(resize.downscaler, original.downscaler);
+    assert_eq!(resize.peak_detect_params, original.peak_detect_params);
+    let fast = render_params(Scaling::Performance);
+    assert_eq!(fast.plane_upscaler, resize.plane_upscaler);
+    assert_eq!(fast.upscaler, original.upscaler);
+    assert_eq!(fast.peak_detect_params, original.peak_detect_params);
+    assert!(fast.downscaler.is_null());
+    assert!(!original.downscaler.is_null());
+    let restored = render_params(Scaling::Quality);
+    assert_eq!(restored.plane_upscaler, original.plane_upscaler);
+    assert_eq!(restored.downscaler, original.downscaler);
+}
+
 #[test]
 fn delayed_peak_only_overrides_the_local_pq_detector() {
     let pq = ffi::pl_color_transfer_PL_COLOR_TRC_PQ;
@@ -12,6 +32,23 @@ fn delayed_peak_only_overrides_the_local_pq_detector() {
     assert!(!preset.allow_delayed);
     assert!(delayed_peak(pq, false).is_none());
     assert!(delayed_peak(ffi::pl_color_transfer_PL_COLOR_TRC_BT_1886, true).is_none());
+}
+
+#[test]
+fn only_complete_dolby_vision_scene_metadata_can_replace_the_detector() {
+    let mut source: ffi::pl_frame = unsafe { std::mem::zeroed() };
+    let dovi: ffi::pl_dovi_metadata = unsafe { std::mem::zeroed() };
+    source.repr.sys = ffi::pl_color_system_PL_COLOR_SYSTEM_DOLBYVISION;
+    source.color.hdr.max_pq_y = 0.8;
+    source.repr.dovi = &dovi;
+    assert!(!has_dovi_level1(&source));
+    source.color.hdr.avg_pq_y = 0.2;
+    assert!(has_dovi_level1(&source));
+    source.repr.dovi = std::ptr::null();
+    assert!(!has_dovi_level1(&source));
+    source.repr.dovi = &dovi;
+    source.repr.sys = ffi::pl_color_system_PL_COLOR_SYSTEM_BT_2020_NC;
+    assert!(!has_dovi_level1(&source));
 }
 
 const PATH: Path = Path {
@@ -131,7 +168,8 @@ fn gpu_callback_copies_shader_info_and_distinguishes_missing_samples() {
         let mut passes = Vec::<gpu::Pass>::new();
         let mut capture = gpu::Capture {
             since: Instant::now(),
-            passes: &mut passes,
+            passes: Some(&mut passes),
+            total: Some(Duration::ZERO),
         };
         // Match the callback's borrowed data lifetime and invalidate it
         // before any events are formatted.
@@ -149,6 +187,13 @@ fn gpu_callback_copies_shader_info_and_distinguishes_missing_samples() {
                 info.pass = &pass;
                 gpu::collect(std::ptr::from_mut(&mut capture).cast(), &info);
             }
+            assert_eq!(capture.total, None, "first pass had no timestamp");
+            capture.passes = None;
+            capture.total = Some(Duration::ZERO);
+            for _ in 0..2 {
+                gpu::collect(std::ptr::from_mut(&mut capture).cast(), &info);
+            }
+            assert_eq!(capture.total, Some(Duration::from_millis(5)));
         }
         for pass in passes {
             pass.log(PATH, Some(123));

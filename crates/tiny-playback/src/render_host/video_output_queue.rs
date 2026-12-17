@@ -11,6 +11,21 @@ pub struct VideoOutputQueue {
     inner: Arc<Mutex<VideoOutputQueueState>>,
 }
 
+/// Wall-clock presentation interval and nominal render budget. An extended
+/// hold across a gap changes the former, never the latter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct VideoFrameTiming {
+    pub target: Instant,
+    pub end: Instant,
+    pub budget: Duration,
+}
+
+struct QueuedOutput {
+    frame: DecodedFrame,
+    timing: Option<VideoFrameTiming>,
+}
+
+pub(crate) const VIDEO_MINIMUM_PRESENT_INTERVAL: Duration = Duration::from_millis(100);
 const VIDEO_OUTPUT_QUEUE_CAPACITY: usize = 3;
 const VIDEO_OUTPUT_QUEUE_TIMING_LOG_AFTER: Duration = Duration::from_millis(3);
 
@@ -147,8 +162,21 @@ pub struct RenderBackpressure {
 }
 
 impl RenderBackpressure {
-    pub fn should_drop_non_key_frame(self) -> bool {
-        self.rendering && self.render_is_slow()
+    const SLOW_AVERAGE_NS: u64 = 33_000_000;
+    const SLOW_FRAME_NS: u64 = 50_000_000;
+
+    fn should_drop_non_key_frame(self, queued: usize) -> bool {
+        // A resize can make the last render slow without delaying the next
+        // one. Keep flow control active, but don't drop while only a single
+        // frame is waiting. Sustained overload can still shed work before
+        // the bounded queue fills.
+        if !self.rendering || queued == 0 {
+            return false;
+        }
+        if self.pending_requests > 0 {
+            return self.render_is_slow();
+        }
+        queued > 1 && self.average_render_nsecs >= Self::SLOW_AVERAGE_NS
     }
 
     pub fn is_backlogged(self) -> bool {
@@ -156,7 +184,8 @@ impl RenderBackpressure {
     }
 
     fn render_is_slow(self) -> bool {
-        self.average_render_nsecs >= 33_000_000 || self.last_render_nsecs >= 50_000_000
+        self.average_render_nsecs >= Self::SLOW_AVERAGE_NS
+            || self.last_render_nsecs >= Self::SLOW_FRAME_NS
     }
 }
 
@@ -165,7 +194,7 @@ struct VideoOutputQueueState {
     presenter_wakeup: Option<Weak<dyn Fn() + Send + Sync>>,
     active_session_id: PlaybackSessionId,
     presentation_generation: u64,
-    frames: VecDeque<DecodedFrame>,
+    frames: VecDeque<QueuedOutput>,
     current_size: Option<RenderSize>,
     pending_size_change: Option<RenderSize>,
     vulkan_prewarm: Option<VulkanPrewarmState>,
@@ -174,6 +203,8 @@ struct VideoOutputQueueState {
     render_backpressure: RenderBackpressure,
     dropped_frames: u64,
     presentation_sequence: u64,
+    last_presented_at: Option<Instant>,
+    select_by_deadline: bool,
     last_presentation: Option<VideoPresentation>,
     auto_hardware_fallback: bool,
     hardware_render_error: Option<String>,
@@ -233,6 +264,8 @@ impl VideoOutputQueue {
                 render_backpressure,
                 dropped_frames: 0,
                 presentation_sequence: 0,
+                last_presented_at: None,
+                select_by_deadline: false,
                 last_presentation: None,
                 auto_hardware_fallback: false,
                 hardware_render_error: None,
@@ -255,6 +288,8 @@ impl VideoOutputQueue {
         state.hardware_render_error = None;
         state.presentation_generation = state.presentation_generation.wrapping_add(1);
         state.last_presentation = None;
+        state.last_presented_at = None;
+        state.select_by_deadline = false;
         drop(state);
         drop(prewarm);
         discarded.len()
@@ -275,6 +310,7 @@ impl VideoOutputQueue {
             return false;
         }
         state.presentation_sequence = state.presentation_sequence.wrapping_add(1);
+        state.last_presented_at = Some(Instant::now());
         state.last_presentation = Some(VideoPresentation {
             sequence: state.presentation_sequence,
             timeline_nsecs,
@@ -295,19 +331,21 @@ impl VideoOutputQueue {
         self.push_with_policy(session_id, frame, VideoOutputQueuePushPolicy::DropOldest)
     }
 
-    pub fn admit_presented_frame(
+    pub(crate) fn admit_frame(
         &self,
         session_id: PlaybackSessionId,
         frame: DecodedFrame,
+        timing: Option<VideoFrameTiming>,
     ) -> VideoOutputQueueAdmission {
         let started_at = Instant::now();
         let before_started_at = Instant::now();
         let before = self.snapshot();
         let before_snapshot = before_started_at.elapsed();
         let push_started_at = Instant::now();
-        let result = self.push_with_policy(
+        let result = self.push_queued(
             session_id,
             frame,
+            timing,
             VideoOutputQueuePushPolicy::DropBackloggedNonKey,
         );
         let push = push_started_at.elapsed();
@@ -337,6 +375,16 @@ impl VideoOutputQueue {
         frame: DecodedFrame,
         policy: VideoOutputQueuePushPolicy,
     ) -> VideoOutputQueuePushResult {
+        self.push_queued(session_id, frame, None, policy)
+    }
+
+    fn push_queued(
+        &self,
+        session_id: PlaybackSessionId,
+        frame: DecodedFrame,
+        timing: Option<VideoFrameTiming>,
+        policy: VideoOutputQueuePushPolicy,
+    ) -> VideoOutputQueuePushResult {
         let started_at = Instant::now();
         let lock_started_at = Instant::now();
         let mut state = self.inner.lock().expect("video output queue poisoned");
@@ -358,10 +406,17 @@ impl VideoOutputQueue {
             });
             return VideoOutputQueuePushResult::InactiveSession;
         }
+        // An outstanding import and one waiting frame are common at startup.
+        // Keep an on-time successor. During deadline selection the consumer
+        // can also choose between several queued frames at submission.
+        let on_time = (state.select_by_deadline || state.frames.len() == 1)
+            && timing.is_some_and(|t| t.end > started_at);
         if matches!(policy, VideoOutputQueuePushPolicy::DropBackloggedNonKey)
+            && !on_time
             && !frame.key_frame
-            && !state.frames.is_empty()
-            && state.render_backpressure.should_drop_non_key_frame()
+            && state
+                .render_backpressure
+                .should_drop_non_key_frame(state.frames.len())
         {
             state.dropped_frames = state.dropped_frames.saturating_add(1);
             let active_session_id = state.active_session_id;
@@ -418,7 +473,7 @@ impl VideoOutputQueue {
                 }
             }
         }
-        state.frames.push_back(frame);
+        state.frames.push_back(QueuedOutput { frame, timing });
         let wakeup = state.presenter_wakeup.as_ref().and_then(Weak::upgrade);
         let active_session_id = state.active_session_id;
         let queued_frames = state.frames.len();
@@ -453,6 +508,40 @@ impl VideoOutputQueue {
             .expect("video output queue poisoned")
             .frames
             .pop_front()
+            .map(|entry| entry.frame)
+    }
+
+    /// Only skip work once a render slot is available. Never wait for a
+    /// future frame, nor discard the only frame able to refresh the screen.
+    pub(crate) fn take_for_render(
+        &self,
+        now: Instant,
+        realtime: bool,
+        retired: &mut Vec<DecodedFrame>,
+    ) -> Option<(DecodedFrame, Option<VideoFrameTiming>, u64)> {
+        let mut state = self.inner.lock().expect("video output queue poisoned");
+        state.select_by_deadline = realtime;
+        let mut current = state.frames.pop_front()?;
+        if realtime
+            && state.last_presented_at.is_some_and(|last| {
+                now.saturating_duration_since(last) < VIDEO_MINIMUM_PRESENT_INTERVAL
+            })
+        {
+            while !current.frame.key_frame
+                && let Some(timing) = current.timing
+                && now >= timing.end
+                && let Some(next) = state.frames.front()
+                && next.frame.size == current.frame.size
+                && let Some(newer) = next.timing
+                && newer.target > timing.target
+                && newer.target <= now
+            {
+                retired.push(current.frame);
+                state.dropped_frames = state.dropped_frames.saturating_add(1);
+                current = state.frames.pop_front().unwrap();
+            }
+        }
+        Some((current.frame, current.timing, state.dropped_frames))
     }
 
     pub fn snapshot(&self) -> VideoOutputQueueSnapshot {
@@ -734,14 +823,130 @@ fn log_video_output_queue_snapshot_timing(
 #[cfg(test)]
 mod tests {
     use super::{
-        RenderBackpressure, VideoOutputQueue, VideoOutputQueuePushPolicy,
+        RenderBackpressure, VideoFrameTiming, VideoOutputQueue, VideoOutputQueuePushPolicy,
         VideoOutputQueuePushResult, VulkanPrewarmStatus,
     };
     use crate::render_host::{
         DecodedFrame, FfmpegAvBufferRef, FramePixels, PlaybackSessionId, RenderSize,
         VulkanDecodeDevice, VulkanDecodeQueue, VulkanDecodeQueues,
     };
-    use std::ptr;
+    use std::{
+        ptr,
+        time::{Duration, Instant},
+    };
+
+    fn queue_timed_frame(queue: &VideoOutputQueue, target: Option<Instant>, key_frame: bool) {
+        let timing = target.map(|target| VideoFrameTiming {
+            target,
+            end: target + Duration::from_millis(40),
+            budget: Duration::from_millis(40),
+        });
+        let frame = DecodedFrame {
+            size: RenderSize {
+                width: 1,
+                height: 1,
+            },
+            pts: None,
+            key_frame,
+            pixels: FramePixels::Bgra8(vec![0; 4].into()),
+        };
+        assert!(
+            queue
+                .admit_frame(PlaybackSessionId::default(), frame, timing)
+                .accepted()
+        );
+    }
+
+    #[test]
+    fn a_pending_import_does_not_shed_an_on_time_frame_behind_one_waiter() {
+        let queue = VideoOutputQueue::default();
+        queue.update_render_backpressure(RenderBackpressure {
+            rendering: true,
+            pending_requests: 1,
+            last_render_nsecs: 130_000_000,
+            ..Default::default()
+        });
+        let now = Instant::now();
+        queue_timed_frame(&queue, None, false);
+        queue_timed_frame(&queue, Some(now + Duration::from_millis(10)), false);
+        assert_eq!(queue.snapshot().queued_frames, 2);
+        assert_eq!(queue.snapshot().dropped_frames, 0);
+    }
+
+    #[test]
+    fn deadline_selection_accepts_a_due_successor_despite_previous_slow_render() {
+        let queue = VideoOutputQueue::default();
+        let mut retired = Vec::new();
+        let now = Instant::now();
+        assert!(queue.take_for_render(now, true, &mut retired).is_none());
+        assert!(queue.record_presentation(queue.presentation_identity(), 0));
+        queue.update_render_backpressure(RenderBackpressure {
+            rendering: true,
+            pending_requests: 1,
+            last_render_nsecs: 55_000_000,
+            ..Default::default()
+        });
+        queue_timed_frame(&queue, Some(now - Duration::from_millis(60)), false);
+        queue_timed_frame(&queue, Some(now + Duration::from_millis(5)), false);
+        let next = now + Duration::from_millis(45);
+        queue_timed_frame(&queue, Some(next), false);
+        assert_eq!(queue.snapshot().dropped_frames, 0);
+        let (_, timing, drops) = queue.take_for_render(next, true, &mut retired).unwrap();
+        assert_eq!(timing.unwrap().target, next);
+        assert_eq!(drops, 2);
+        assert_eq!(retired.len(), 2);
+    }
+
+    #[test]
+    fn renderer_skips_only_superseded_expired_frames_and_counts_each_once() {
+        let queue = VideoOutputQueue::default();
+        assert!(queue.record_presentation(queue.presentation_identity(), 0));
+        let now = Instant::now();
+        for age in [120, 80, 40] {
+            queue_timed_frame(&queue, Some(now - Duration::from_millis(age)), false);
+        }
+        let mut retired = Vec::new();
+        let (_, timing, dropped) = queue.take_for_render(now, true, &mut retired).unwrap();
+        assert_eq!(timing.unwrap().end, now);
+        assert_eq!(retired.len(), 2);
+        assert_eq!(dropped, 2);
+        assert_eq!(queue.snapshot().dropped_frames, 2);
+        assert_eq!(queue.snapshot().queued_frames, 0);
+    }
+
+    #[test]
+    fn renderer_preserves_first_paused_key_forced_and_starved_frames() {
+        for reason in [
+            "first", "seek", "paused", "key", "forced", "starved", "future", "valid", "untimed",
+        ] {
+            let queue = VideoOutputQueue::default();
+            if reason != "first" {
+                assert!(queue.record_presentation(queue.presentation_identity(), 0));
+            }
+            if reason == "seek" {
+                queue.discard_pending_frames(PlaybackSessionId::default());
+            }
+            let now =
+                Instant::now() + Duration::from_millis(if reason == "starved" { 100 } else { 0 });
+            let age = if reason == "valid" { 35 } else { 80 };
+            let first = (reason != "forced").then_some(now - Duration::from_millis(age));
+            let next = (reason != "untimed").then_some(if reason == "future" {
+                now + Duration::from_millis(1)
+            } else {
+                now
+            });
+            queue_timed_frame(&queue, first, reason == "key");
+            queue_timed_frame(&queue, next, false);
+            let mut retired = Vec::new();
+            let (_, timing, dropped) = queue
+                .take_for_render(now, reason != "paused", &mut retired)
+                .unwrap();
+            assert_eq!(timing.map(|t| t.target), first, "{reason}");
+            assert_eq!(dropped, 0, "{reason}");
+            assert!(retired.is_empty());
+            assert_eq!(queue.snapshot().queued_frames, 1);
+        }
+    }
 
     #[test]
     fn presentation_feedback_rejects_stale_sessions_and_seek_generations() {
@@ -1018,7 +1223,7 @@ mod tests {
         });
 
         let queued = slot
-            .admit_presented_frame(
+            .admit_frame(
                 session_id,
                 DecodedFrame {
                     size,
@@ -1026,12 +1231,13 @@ mod tests {
                     key_frame: false,
                     pixels: FramePixels::Bgra8(vec![1; 8].into()),
                 },
+                None,
             )
             .result;
         assert_eq!(queued, VideoOutputQueuePushResult::Queued);
 
         let dropped = slot
-            .admit_presented_frame(
+            .admit_frame(
                 session_id,
                 DecodedFrame {
                     size,
@@ -1039,13 +1245,14 @@ mod tests {
                     key_frame: false,
                     pixels: FramePixels::Bgra8(vec![2; 8].into()),
                 },
+                None,
             )
             .result;
         assert_eq!(dropped, VideoOutputQueuePushResult::DroppedBacklogged);
         assert_eq!(slot.snapshot().dropped_frames, 1);
 
         let queued = slot
-            .admit_presented_frame(
+            .admit_frame(
                 session_id,
                 DecodedFrame {
                     size,
@@ -1053,6 +1260,7 @@ mod tests {
                     key_frame: true,
                     pixels: FramePixels::Bgra8(vec![3; 8].into()),
                 },
+                None,
             )
             .result;
         assert_eq!(queued, VideoOutputQueuePushResult::Queued);
@@ -1085,7 +1293,7 @@ mod tests {
             }
         ));
 
-        let admission = slot.admit_presented_frame(
+        let admission = slot.admit_frame(
             session_id,
             DecodedFrame {
                 size,
@@ -1093,6 +1301,7 @@ mod tests {
                 key_frame: false,
                 pixels: FramePixels::Bgra8(vec![2; 8].into()),
             },
+            None,
         );
 
         assert!(admission.accepted());
@@ -1229,15 +1438,35 @@ mod tests {
 
     #[test]
     fn render_backpressure_only_drops_non_key_frames_when_backlogged() {
-        assert!(!RenderBackpressure::default().should_drop_non_key_frame());
+        let spike = RenderBackpressure {
+            rendering: true,
+            pending_requests: 0,
+            last_render_nsecs: 85_000_000,
+            average_render_nsecs: 20_000_000,
+        };
+        assert!(spike.is_backlogged());
+        assert!(!spike.should_drop_non_key_frame(1));
+        assert!(!spike.should_drop_non_key_frame(2));
         assert!(
             RenderBackpressure {
-                rendering: true,
                 pending_requests: 1,
-                last_render_nsecs: 55_000_000,
-                average_render_nsecs: 20_000_000,
+                ..spike
             }
-            .should_drop_non_key_frame()
+            .should_drop_non_key_frame(1)
+        );
+        let sustained = RenderBackpressure {
+            last_render_nsecs: 35_000_000,
+            average_render_nsecs: 33_000_000,
+            ..spike
+        };
+        assert!(!sustained.should_drop_non_key_frame(1));
+        assert!(sustained.should_drop_non_key_frame(2));
+        assert!(
+            !RenderBackpressure {
+                rendering: false,
+                ..sustained
+            }
+            .should_drop_non_key_frame(2)
         );
     }
 

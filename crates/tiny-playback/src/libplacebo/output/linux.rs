@@ -82,6 +82,11 @@ impl Slot {
             .is_some_and(|target| Arc::get_mut(target).is_some())
     }
 
+    pub(super) fn allocation_bytes(&self) -> usize {
+        // The slot retains the exported texture and its immutable descriptor.
+        unsafe { (*self.texture()).shared_mem.size }
+    }
+
     pub(super) fn texture(&self) -> ffi::pl_tex {
         self.export.texture
     }
@@ -114,8 +119,15 @@ impl Slot {
             );
             params.renderable = true;
             params.sampleable = true;
+            // A compute pass can write the final pixels directly. Some
+            // exportable modifiers only support a render attachment.
+            params.storable = format.caps & ffi::pl_fmt_caps_PL_FMT_CAP_STORABLE != 0;
             params.export_handle = ffi::pl_handle_type_PL_HANDLE_DMA_BUF;
-            let texture = ffi::pl_tex_create(mapper.gpu, &params);
+            let mut texture = ffi::pl_tex_create(mapper.gpu, &params);
+            if texture.is_null() && params.storable {
+                params.storable = false;
+                texture = ffi::pl_tex_create(mapper.gpu, &params);
+            }
             ensure!(!texture.is_null(), "cannot export BGRA8 DMA-BUF");
             let export = Arc::new(Export {
                 context: mapper._context.clone(),
@@ -198,6 +210,7 @@ impl Slot {
                 .acquire(self.ready)?;
             return Ok(DmaBufFrame {
                 target: target.clone(),
+                size,
                 epoch: output.epoch(),
                 imported: false,
             });
@@ -235,6 +248,7 @@ impl Slot {
         self.target = Some(target.clone());
         Ok(DmaBufFrame {
             target,
+            size,
             epoch: output.epoch(),
             imported: true,
         })

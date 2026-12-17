@@ -189,25 +189,28 @@ cargo test -p tiny-playback --locked vulkan_import_renders_internally_synchroniz
 
 ## 按需重绘与 HDR 峰值检测
 
-两个开关在进程启动时通过环境变量设置，默认都开启。修改后需重启播放器。
+下列开关通过环境变量设置，默认开启。修改后需重启播放器。
 
 | 环境变量 | 默认行为 | 设为 `0` |
 | --- | --- | --- |
 | `TINY_PLAYER_ON_DEMAND` | 收到视频输出通知后驱动呈现器，画面或可见状态变化时重绘 | 播放期间按 GPUI 动画帧轮询和重绘 |
-| `TINY_PLAYER_DELAYED_PEAK` | 为 PQ 输入设置 `pl_peak_detect_params.allow_delayed` | 使用 libplacebo 默认的同步检测 |
+| `TINY_PLAYER_DOVI_LEVEL1` | 采用 Dolby Vision Profile 5 的有效 Level 1 峰值和平均亮度 | 忽略 Level 1，恢复 GPU 峰值检测，保留 Dolby Vision 颜色变换 |
+| `TINY_PLAYER_DELAYED_PEAK` | 对仍需检测峰值的 PQ 输入设置 `pl_peak_detect_params.allow_delayed` | 对这些输入使用 libplacebo 默认的同步检测 |
 
 `VideoPresenter::set_wakeup` 为当前输出队列注册唤醒回调。视频入队、预热请求、预热完成和渲染结果发布都会在释放队列锁后发出信号。Linux 首次导入进入等待状态时也会通知呈现器，有空槽即可继续提交一帧。回调在生产线程上运行，只应发送非阻塞通知。注册后主动检查一次已有工作。未注册回调的调用方仍可直接轮询。
 
 GPUI 播放页只保留一个待处理的通知。播放中若 40 ms 没有视频通知，仍会处理字幕、跳转、错误及结束等事件。隐藏控件时的进度和缓存更新通常只改变状态，加载提示发生变化时会重绘。暂停且没有待处理工作时只监听新结果，缓存活跃时保留 250 ms 检查。鼠标、键盘、控制条和加载动画仍可独立触发绘制。
 
-HDR10 和 Dolby Vision Profile 5 继续使用默认缩放、色调映射和动态峰值检测。检测结果尚未就绪时，libplacebo 可沿用已有亮度信息。片头、跳转或明暗突变后，亮度调整可能短暂滞后。SDR 保持原参数。Linux DMA-BUF、Windows D3D11 共享纹理及 BGRA 回读路径共用这套设置。
+Dolby Vision Profile 5 的源亮度范围和 Level 1 场景亮度分别处理。参考 [mpv 0.42 的 FFmpeg 元数据映射](https://github.com/mpv-player/mpv/blob/b0841e8c4d156b8403dc1876c4cbd9011eb583f3/video/mp_image.c#L1209-L1224)，引擎从 [FFmpeg 扩展块](../crates/tiny-playback/src/ffmpeg_dovi.rs)或[当前帧的 RPU](../crates/tiny-playback/src/libplacebo/dovi.rs)读取最大、平均 PQ 码值，除以 4095 后写入 libplacebo 的 `max_pq_y` 和 `avg_pq_y`。仅接受非零平均值及顺序正确的 12 位亮度数据。有有效数据时跳过该帧的 GPU 峰值统计，保留重塑、色调映射、色域映射和抖动。场景亮度来自片源，可能与 GPU 估算的明暗效果有差异。
+
+HDR10 和缺少有效 Level 1 的 Profile 5 帧继续使用峰值检测，不复用上一场景的 Level 1。延迟检测结果尚未就绪时，libplacebo 可沿用已有亮度信息。片头、跳转或明暗突变后，亮度调整可能短暂滞后。SDR 不启用延迟峰值检测。Linux DMA-BUF、Windows D3D11 共享纹理及 BGRA 回读路径共用这套设置。[Linux 全屏过渡](gpui-video-dmabuf.md#全屏切换)单独调整纹理尺寸与缩放滤镜。
 
 ## 视频渲染分阶段计时
 
 开启[播放调试日志](settings.md#播放调试日志)，用同一视频依次进行窗口播放、双击全屏、退出全屏。每段保持至少 5 秒，在打开下一部视频前保存日志。也可以在仓库根目录只收集渲染与视频输出事件。
 
 ```sh
-RUST_LOG=tiny_player::player::page::video_updates=debug,tiny_playback::libplacebo::timing=debug,tiny_playback::video_presenter=debug,tiny_playback::backend::ffmpeg::playback_loop::video_output_gate=debug \
+RUST_LOG=tiny_player::player::page::video_updates=debug,tiny_playback::libplacebo::timing=debug,tiny_playback::libplacebo::scaling=debug,tiny_playback::video_presenter=debug,tiny_playback::backend::ffmpeg::playback_loop::video_output_gate=debug \
   cargo run --release --locked > tiny-render.log 2>&1
 ```
 
@@ -215,11 +218,26 @@ RUST_LOG=tiny_player::player::page::video_updates=debug,tiny_playback::libplaceb
 
 搜索 `video page redraws`。页面绘制时每隔约 2 秒汇总一次，`on_demand` 标识重绘模式。`redraws` 和 `redraw_hz` 统计页面构建次数及频率，`new_frames` 和 `video_fps` 按页面采用的新图像 ID 计数。它们不包含显示器实际扫描输出信息。比较相同分辨率、缩放和控件状态下的连续播放区间，跳过跨暂停和切屏的统计窗口。
 
+### 输出丢帧
+
+搜索 `VO dropped video frame`，按 `vo_push_result` 区分原因。`incoming_pts_ns` 是本次入队请求的时间戳。`vo_dropped_frames` 为当前会话的累计输出丢帧数。
+
+- `DroppedOldest` 表示三个位置已经占满，淘汰最旧的一帧并接收本次请求。此时丢掉的帧早于本次请求。
+- `DroppedBacklogged` 表示渲染线程忙，队列非空，本次请求是非关键帧，且满足提前丢弃条件。若已有待处理渲染请求，沿用最近一帧至少 50 ms 或平均耗时至少 33 ms 的条件。若没有待处理请求，需同时满足队列中已有至少两帧和平均耗时至少 33 ms。单帧尖峰仍会触发流量控制。首次导入时，即使上一次渲染较慢，只要队列里仅有一帧，仍在显示期限内的新帧也会保留。
+
+Linux DMA-BUF 在切屏及全屏播放期间启用按显示截止时间选帧。音频时钟和独立视频时钟都将时间轴映射到单调时钟，按倍速换算目标时刻与显示结束时刻。因片源间隙延长的画面保留时间只推迟显示结束，不会放宽缩放控制器的帧预算。
+
+开启该策略后，仍在显示期限内的新帧可跳过 `DroppedBacklogged` 的提前丢弃，三帧容量限制照常生效。渲染器取得空位后，仅当队首非关键帧已过期、同尺寸的后一帧也已到显示时刻，且最近 100 ms 内交付过画面，才跳过旧帧。只有一帧、缺少时间信息、启动或跳转后的首次交付、暂停预览和防停顿的强制刷新均受保护。
+
+搜索 `VO skipped expired frames before rendering` 查看提交前跳过的帧数 `expired`。每一帧都计入原有累计输出丢帧数。切换全屏时计数不会清零。解码与上游时钟调度另有丢帧统计，仍应同时对照页面新帧率。
+
 ### 渲染线程
 
-搜索 `video render stage timings`。每组最多 30 帧，输入路径、颜色模式、源尺寸、请求输出尺寸或输出路径变化时结束上一组。新建槽位和失败的帧单独记录。渲染线程结束时输出剩余统计。将控制台的 `tiny_playback::libplacebo::timing` 级别调到 `trace` 可逐帧采样，适合短时排查。
+在 `video render stage timings` 中，`dovi_level1=true` 表示当前使用片源场景亮度，此时 `delayed_peak=false`。若为 `dovi_level1=false`，结合 `color`、`delayed_peak` 及 GPU 日志中的 `peak detection` 判断是否使用了检测路径。切换亮度来源时分组计时会重新开始。
 
-`frames` 是分组帧数，`last_pts_ns` 是最后一个请求的视频时间戳。`render_total_ms` 是每帧占用渲染线程的平均耗时，`render_max_ms` 是组内最大值。下表各阶段是互斥的每帧均值，含线程等待，合计约等于 `render_total_ms`。对照帧预算时使用 `1000 / 片源帧率`，例如 23.976 FPS 对应约 41.71 ms。渲染线程以外的调度、GPUI 绘制和屏幕刷新不计入。
+搜索 `video render stage timings`。每组最多 30 帧，输入路径、颜色模式、源尺寸、输出尺寸、输出路径或采样设置变化时结束上一组。DMA-BUF 的 `size` 取自交付的纹理，即使全屏自适应调整分辨率也会反映实际尺寸。`scaling` 记录实际使用的[缩放档位](gpui-video-dmabuf.md#全屏自适应缩放)，`bilinear_chroma=true` 表示覆盖了色度上采样滤镜。新建槽位和失败的帧单独记录。渲染线程结束时输出剩余统计。将控制台的 `tiny_playback::libplacebo::timing` 级别调到 `trace` 可逐帧采样，适合短时排查。
+
+`frames` 是分组帧数，`last_pts_ns` 是最后一个请求的视频时间戳。`render_total_ms` 是每帧占用渲染线程的平均耗时，`render_max_ms` 是组内最大值。下表各阶段是互斥的每帧均值，含线程等待，合计约等于 `render_total_ms`。对照帧预算时使用 `1000 / 片源帧率 / 播放倍速`，例如正常倍速下 23.976 FPS 对应约 41.71 ms。渲染线程以外的调度、GPUI 绘制和屏幕刷新不计入。
 
 | 字段 | 计时范围 |
 |---|---|
@@ -239,7 +257,7 @@ RUST_LOG=tiny_player::player::page::video_updates=debug,tiny_playback::libplaceb
 
 ### GPU 着色器
 
-搜索 `libplacebo GPU pass timings`。默认每隔 15 个请求采集一次 libplacebo 提供的着色器计时。每条记录包含阶段序号 `pass`、着色器名称 `shader` 和标识 `signature`。
+搜索 `libplacebo GPU pass timings`。开启调试日志后，首帧及每隔 15 个请求记录一次 libplacebo 提供的着色器计时。全屏自动调档会逐帧读取可用的计时数值，无需逐帧格式化着色器说明。每条记录包含阶段序号 `pass`、着色器名称 `shader` 和标识 `signature`。
 
 - `callback_interval_ms` 是渲染线程从上次回调到本次回调的间隔，首个阶段从进入渲染调用开始。若峰值检测之后的间隔很长，应检查后续色调映射读取峰值结果时是否等待前序 GPU 工作完成。
 - `gpu_last_ms`、`gpu_average_ms` 分别是该着色器最近可用样本和历史均值。结果异步返回，同一标识可跨分辨率复用。`observed_pts_ns` 只标出读取结果时的请求。`samples=0` 表示暂无有效样本，此时省略这两个耗时字段。
@@ -250,6 +268,7 @@ Linux 可使用 [DMA-BUF 离屏测试](gpui-video-dmabuf.md#验证) 对照输出
 ## 图像与应用适配
 
 窗口使用 `VideoPresenter::render_frame` 和 `VideoDestination`。返回的 `PresentedFrame` 可以是 BGRA 图像、Linux DMA-BUF 帧或 Windows 共享纹理帧。
+[播放页](../src/player/page/render.rs)在逻辑视口中按片源宽高比排除黑边，再按 GPUI 绘制图像时的规则把画面四边对齐到设备像素。输出请求的宽高各自不超过片源尺寸。150% 缩放下，占满 2560 × 1440 逻辑视口的 4K 片源请求 3840 × 2160，1080p 片源请求 1920 × 1080。窗口跨屏时按当前缩放系数重新计算。Linux DMA-BUF 在切屏过渡和持续过载时可以临时使用较小的纹理，字幕和控件仍按窗口布局绘制。
 [Linux 适配器](../src/player/image_resources/dmabuf.rs) 将引擎导出的 DMA-BUF 和时间线 FD 导入 GPUI。
 [Windows 适配器](../src/player/image_resources/win32.rs) 由 GPUI 分配 D3D11 纹理和栅栏，再由引擎将两枚 NT 句柄导入 Vulkan。
 两种路径共用三槽输出池和场景帧引用，每个槽位只在创建时传递句柄。播放线程须先取得独占引用，再等待图形队列归还资源。

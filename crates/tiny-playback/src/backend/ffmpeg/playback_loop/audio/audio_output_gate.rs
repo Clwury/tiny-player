@@ -150,6 +150,7 @@ pub(in crate::backend::ffmpeg) fn flush_pending_start_audio(
         made_progress |= present_due_audio_clocked_frames_to_vo(
             queued_video_frames,
             audio_snapshot.played_timeline_nsecs,
+            output.requested_playback_rate(),
             session_id,
             vo_queue,
             frame_presented,
@@ -739,6 +740,7 @@ pub(in crate::backend::ffmpeg) fn push_decoded_audio_to_output(
                 let made_progress = present_due_audio_clocked_frames_to_vo(
                     queued_video_frames,
                     audio_snapshot.played_timeline_nsecs,
+                    output.requested_playback_rate(),
                     session_id,
                     vo_queue,
                     frame_presented,
@@ -786,6 +788,7 @@ pub(in crate::backend::ffmpeg) fn push_decoded_audio_to_output(
 fn present_due_audio_clocked_frames_to_vo(
     queued_video_frames: &mut ScheduledVideoQueue,
     played_until_nsecs: u64,
+    rate: f64,
     session_id: PlaybackSessionId,
     vo_queue: &VideoOutputQueue,
     frame_presented: &AtomicBool,
@@ -813,10 +816,11 @@ fn present_due_audio_clocked_frames_to_vo(
         );
     }
     if let Some(frame) = pop_result.frame {
+        let timing = frame.presentation_timing(Instant::now(), played_until_nsecs, rate);
         admit_decoded_video_frame_to_vo(
-            frame.frame,
+            frame,
+            timing,
             session_id,
-            frame.timeline_nsecs,
             vo_queue,
             frame_presented,
             position_reporter,
@@ -843,6 +847,7 @@ pub(in crate::backend::ffmpeg) fn service_audio_clocked_video_queue(
     let made_progress = present_due_audio_clocked_frames_to_vo(
         queued_video_frames,
         audio_snapshot.played_timeline_nsecs,
+        output.requested_playback_rate(),
         session_id,
         vo_queue,
         frame_presented,
@@ -931,6 +936,7 @@ where
     let made_progress = present_due_audio_clocked_frames_to_vo(
         queued_video_frames,
         audio_snapshot.played_timeline_nsecs,
+        audio_output.requested_playback_rate(),
         session_id,
         vo_queue,
         frame_presented,

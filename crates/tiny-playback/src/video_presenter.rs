@@ -116,6 +116,8 @@ impl VideoOutput {
 pub struct VideoDestination {
     #[cfg(target_os = "linux")]
     output: Option<Arc<dyn crate::DmaBufOutput>>,
+    #[cfg(target_os = "linux")]
+    playback: crate::libplacebo::scaling::Playback,
     #[cfg(target_os = "windows")]
     output: Option<Arc<dyn crate::Win32Output>>,
 }
@@ -125,7 +127,22 @@ impl VideoDestination {
     pub fn dma_buf(output: impl crate::DmaBufOutput + 'static) -> Self {
         Self {
             output: Some(Arc::new(output)),
+            playback: Default::default(),
         }
+    }
+
+    /// Enable adaptive scaling and deadline selection for active fullscreen playback.
+    #[must_use]
+    pub fn fullscreen_playback(mut self) -> Self {
+        self.playback.fullscreen = true;
+        self
+    }
+
+    /// Keep the previous pool available and reduce scaling work during a resize.
+    #[must_use]
+    pub fn during_resize(mut self) -> Self {
+        self.playback.resizing = true;
+        self
     }
 }
 
@@ -240,15 +257,41 @@ impl VideoPresenter {
                 self.vo_queue.wake_presenter();
             }
         } else {
+            // Releasing decoded surfaces can take driver locks. Retire
+            // expired frames after both the worker and VO locks are released.
+            let mut retired = Vec::new();
             self.render_worker.state.enqueue_with(|| {
+                #[cfg(target_os = "linux")]
+                let realtime = destination.output.is_some()
+                    && (destination.playback.fullscreen || destination.playback.resizing);
+                #[cfg(not(target_os = "linux"))]
+                let realtime = false;
+                let (frame, timing, drops) =
+                    self.vo_queue
+                        .take_for_render(Instant::now(), realtime, &mut retired)?;
+                #[cfg(target_os = "linux")]
+                let destination = {
+                    let mut destination = destination;
+                    destination.playback.budget = timing.map(|t| t.budget);
+                    destination.playback.drops = drops;
+                    destination
+                };
+                #[cfg(not(target_os = "linux"))]
+                let _ = (timing, drops);
                 Some(VideoRenderRequest {
                     generation: self.latest_generation,
-                    frame: self.vo_queue.take_next_frame()?,
+                    frame,
                     output_size: size,
                     #[cfg(any(target_os = "linux", target_os = "windows"))]
                     destination,
                 })
             });
+            if !retired.is_empty() {
+                tracing::debug!(
+                    expired = retired.len(),
+                    "VO skipped expired frames before rendering"
+                );
+            }
         }
         self.update_render_backpressure();
 
@@ -871,6 +914,10 @@ fn render_video_frame(
                 &request.frame,
                 request.output_size,
                 output.as_ref(),
+                #[cfg(target_os = "linux")]
+                request.destination.playback,
+                #[cfg(target_os = "linux")]
+                request.generation,
                 timing,
             )?
         {
@@ -1326,6 +1373,11 @@ mod tests {
         for generation in [u64::MAX, presenter.latest_generation] {
             let frame = Frame {
                 target: target.clone(),
+                #[cfg(target_os = "linux")]
+                size: RenderSize {
+                    width: 4,
+                    height: 4,
+                },
                 epoch: 7,
                 imported: true,
             };

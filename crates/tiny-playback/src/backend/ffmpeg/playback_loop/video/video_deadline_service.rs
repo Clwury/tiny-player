@@ -8,7 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{backend::BackendEvent, render_host::VideoOutputQueue};
+use crate::{
+    backend::BackendEvent,
+    render_host::{VIDEO_MINIMUM_PRESENT_INTERVAL, VideoOutputQueue},
+};
 
 use super::scheduled_video_queue::ScheduledVideoDeadlineQueue;
 use super::video_output_gate::admit_decoded_video_frame_to_vo;
@@ -16,8 +19,6 @@ use super::{AudioClockHandle, PositionReporter};
 
 const VIDEO_DEADLINE_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const VIDEO_DEADLINE_IDLE_WAIT: Duration = Duration::from_millis(20);
-pub(in crate::backend::ffmpeg) const VIDEO_MINIMUM_PRESENT_INTERVAL: Duration =
-    Duration::from_millis(100);
 
 struct VideoDeadlineServiceControl {
     shutdown: AtomicBool,
@@ -127,8 +128,13 @@ fn run_video_deadline_service(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
-        let Some(played_until_nsecs) = audio_clock.and_then(|clock| clock.played_timeline_nsecs())
-        else {
+        let observed_at = Instant::now();
+        let Some((played_until_nsecs, rate)) = audio_clock.and_then(|clock| {
+            Some((
+                clock.played_timeline_nsecs()?,
+                clock.requested_playback_rate(),
+            ))
+        }) else {
             queue.wait_for_change(VIDEO_DEADLINE_IDLE_WAIT);
             continue;
         };
@@ -150,11 +156,16 @@ fn run_video_deadline_service(
         }
         if let Some(pending) = pending {
             let admitted = queue.admit_if_current(pending, |queued, session_id| {
-                let timeline_nsecs = queued.timeline_nsecs;
+                // A forced refresh is protected even if a newer frame arrives.
+                let timing = if forced_for_minimum_frame_rate {
+                    None
+                } else {
+                    queued.presentation_timing(observed_at, played_until_nsecs, rate)
+                };
                 admit_decoded_video_frame_to_vo(
-                    queued.frame,
+                    queued,
+                    timing,
                     session_id,
-                    timeline_nsecs,
                     &vo_queue,
                     &frame_presented,
                     &mut position_reporter,

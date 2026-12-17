@@ -178,7 +178,7 @@ impl PlaybackPage {
             .viewport_bounds
             .zip(self.presentation.frame.source_size)
             .and_then(|(viewport_bounds, source_size)| {
-                render_output_size(viewport_bounds, source_size)
+                render_output_size(window, viewport_bounds, source_size)
             });
         if should_render_frame(
             self.video.has_presenter(),
@@ -188,9 +188,22 @@ impl PlaybackPage {
             render_size.is_some(),
         ) {
             let size = render_size.expect("render size checked above");
+            let destination = video_destination(window);
+            #[cfg(target_os = "linux")]
+            let (destination, size) = match self
+                .presentation
+                .frame
+                .transition_size(std::time::Instant::now(), self.session.timeline().paused)
+            {
+                Some(previous) => (destination.during_resize(), previous),
+                None if window.is_fullscreen() && !self.session.timeline().paused => {
+                    (destination.fullscreen_playback(), size)
+                }
+                None => (destination, size),
+            };
             let render_result = self
                 .video
-                .render(size, video_destination(window))
+                .render(size, destination)
                 .and_then(|frame| frame.map(presented_image).transpose());
             let presenter_snapshot = self
                 .video

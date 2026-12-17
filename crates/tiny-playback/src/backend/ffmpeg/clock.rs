@@ -9,7 +9,7 @@ use std::thread;
 
 use ffmpeg_sys_next as ffi;
 
-use crate::render_host::{DecodedFrame, FramePts};
+use crate::render_host::{DecodedFrame, FramePts, VideoFrameTiming};
 
 use super::{
     AUDIO_VIDEO_QUEUE_LIMIT_DURATION, AUDIO_VIDEO_QUEUE_TARGET_DURATION,
@@ -40,6 +40,31 @@ pub(super) struct QueuedVideoFrame {
 }
 
 impl QueuedVideoFrame {
+    pub(super) fn presentation_timing(
+        &self,
+        now: Instant,
+        played_nsecs: u64,
+        rate: f64,
+    ) -> Option<VideoFrameTiming> {
+        if !rate.is_finite() || rate <= 0.0 || self.source_duration_nsecs == 0 {
+            return None;
+        }
+        let wall = |ns: u64| Duration::try_from_secs_f64(ns as f64 / 1e9 / rate).ok();
+        let offset = wall(self.timeline_nsecs.abs_diff(played_nsecs))?;
+        let target = if self.timeline_nsecs >= played_nsecs {
+            now.checked_add(offset)?
+        } else {
+            now.checked_sub(offset)?
+        };
+        let budget = wall(self.source_duration_nsecs)?;
+        let end = target.checked_add(wall(self.duration_nsecs)?)?;
+        (!budget.is_zero() && end > target).then_some(VideoFrameTiming {
+            target,
+            end,
+            budget,
+        })
+    }
+
     pub(super) fn new(frame: DecodedFrame, timeline_nsecs: u64, duration_nsecs: u64) -> Self {
         Self {
             frame,
@@ -290,6 +315,11 @@ impl PlaybackScheduler {
             .checked_add(Duration::from_nanos(target_offset))
             .unwrap_or(self.start_instant);
         Instant::now() >= target
+    }
+
+    pub(super) fn presentation_timing(&self, frame: &QueuedVideoFrame) -> Option<VideoFrameTiming> {
+        let now = Instant::now();
+        frame.presentation_timing(now, self.current_timeline_at(now), self.playback_rate)
     }
 
     pub(super) fn current_timeline_nsecs(&self) -> u64 {

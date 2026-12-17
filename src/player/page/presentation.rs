@@ -85,12 +85,82 @@ pub(super) enum WindowDragState {
 #[derive(Default)]
 pub(super) struct PlaybackFrameState {
     pub(super) redraws: video_updates::Redraws,
+    #[cfg(target_os = "linux")]
+    fullscreen_transition: Option<(std::time::Instant, RenderSize)>,
+    #[cfg(target_os = "linux")]
+    windowed_size: Option<RenderSize>,
     pub(super) viewport_bounds: Option<Bounds<Pixels>>,
     pub(super) source_size: Option<RenderSize>,
     pub(super) current: Option<Arc<RenderImage>>,
 }
 
+// The desktop animation competes with video for GPU time. Keep the same
+// temporary size in both directions and leave small windowed pools alone.
+#[cfg(target_os = "linux")]
+fn transition_texture_size(windowed: RenderSize, source: Option<RenderSize>) -> RenderSize {
+    // If the window already shows every source pixel, fullscreen needs no
+    // larger allocation. Do not introduce a temporary downscale and import.
+    if source == Some(windowed) {
+        return windowed;
+    }
+    let pixels = f64::from(windowed.width) * f64::from(windowed.height);
+    const MAX_PIXELS: f64 = 1280.0 * 720.0;
+    if pixels <= MAX_PIXELS {
+        return windowed;
+    }
+    let scale = (MAX_PIXELS / pixels).sqrt();
+    let scaled = |value| (f64::from(value) * scale).round().max(1.0) as u32;
+    RenderSize {
+        width: scaled(windowed.width),
+        height: scaled(windowed.height),
+    }
+}
+
 impl PlaybackFrameState {
+    #[cfg(target_os = "linux")]
+    pub(super) fn begin_fullscreen_transition(&mut self, paused: bool, exiting: bool) {
+        static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            std::env::var_os("TINY_PLAYER_DMABUF_TRANSITION").is_none_or(|v| v != "0")
+        });
+        self.fullscreen_transition = None;
+        let windowed = self.windowed_size.take();
+        if paused || !*ENABLED {
+            return;
+        }
+        let Some(image) = self.current.as_ref().filter(|image| image.is_external()) else {
+            return;
+        };
+        let size = image.size(0);
+        let previous = RenderSize {
+            width: size.width.0 as u32,
+            height: size.height.0 as u32,
+        };
+        let size = if exiting {
+            windowed.unwrap_or(previous)
+        } else {
+            self.windowed_size = Some(previous);
+            previous
+        };
+        self.fullscreen_transition = Some((
+            std::time::Instant::now() + Duration::from_millis(300),
+            transition_texture_size(size, self.source_size),
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn transition_size(
+        &mut self,
+        now: std::time::Instant,
+        paused: bool,
+    ) -> Option<RenderSize> {
+        let (until, size) = self.fullscreen_transition?;
+        if paused || now >= until {
+            self.fullscreen_transition = None;
+            return None;
+        }
+        Some(size)
+    }
+
     pub(super) fn current_id(&self) -> Option<gpui::ImageId> {
         self.current.as_ref().map(|frame| frame.id)
     }
@@ -162,6 +232,11 @@ impl PlaybackPage {
     }
 
     pub(super) fn clear_visible_frame(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        {
+            self.presentation.frame.fullscreen_transition = None;
+            self.presentation.frame.windowed_size = None;
+        }
         if let Some(frame) = self.presentation.frame.current.take() {
             defer_drop_frame(frame, window);
         }
@@ -202,6 +277,48 @@ impl PlaybackPage {
 mod tests {
     use super::*;
     use tiny_playback::{BgraImage, SharedBgraImage};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fullscreen_transition_caps_pixels_preserving_aspect_and_small_windows() {
+        for (width, height, expected) in [
+            (1920, 1080, (1280, 720)),
+            (2160, 3840, (720, 1280)),
+            (960, 400, (960, 400)),
+        ] {
+            let result = transition_texture_size(RenderSize { width, height }, None);
+            assert_eq!((result.width, result.height), expected);
+        }
+        let hd = RenderSize {
+            width: 1920,
+            height: 1080,
+        };
+        assert_eq!(transition_texture_size(hd, Some(hd)), hd);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fullscreen_transition_expires_without_a_timer_and_cancels_on_pause() {
+        let size = RenderSize {
+            width: 1280,
+            height: 720,
+        };
+        let now = std::time::Instant::now();
+        let until = now + Duration::from_millis(300);
+        let mut frame = PlaybackFrameState {
+            fullscreen_transition: Some((until, size)),
+            ..Default::default()
+        };
+        assert_eq!(frame.transition_size(now, false), Some(size));
+        assert_eq!(frame.transition_size(until, false), None);
+        assert!(frame.fullscreen_transition.is_none());
+        frame.fullscreen_transition = Some((until, size));
+        assert_eq!(frame.transition_size(now, true), None);
+        assert_eq!(frame.transition_size(now, false), None);
+        frame.current = Some(render_image(BgraImage::new(vec![0; 4], 1, 1).unwrap()));
+        frame.begin_fullscreen_transition(false, false);
+        assert!(frame.fullscreen_transition.is_none());
+    }
 
     struct Empty;
 

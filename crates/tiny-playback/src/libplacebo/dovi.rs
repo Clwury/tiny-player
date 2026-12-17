@@ -1,6 +1,11 @@
 use super::*;
 use crate::dovi::dovi_rpu_is_profile5;
 use crate::ffmpeg_dovi;
+use dolby_vision::rpu::extension_metadata::blocks::ExtMetadataBlock;
+use std::sync::LazyLock;
+
+pub(super) static USE_LEVEL1: LazyLock<bool> =
+    LazyLock::new(|| std::env::var_os("TINY_PLAYER_DOVI_LEVEL1").is_none_or(|v| v != "0"));
 
 #[derive(Default)]
 pub(super) struct DoviMetadataCache {
@@ -16,6 +21,27 @@ pub(super) struct DoviRenderMetadata {
     pub(super) cache_key: Vec<u8>,
     pub(super) source_min_pq: u16,
     pub(super) source_max_pq: u16,
+    pub(super) level1: Option<SceneBrightness>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SceneBrightness {
+    max_pq_y: f32,
+    avg_pq_y: f32,
+}
+
+impl SceneBrightness {
+    pub(super) fn from_pq(min: u16, max: u16, avg: u16) -> Option<Self> {
+        // libplacebo treats zero CIE Y fields as absent. Never substitute
+        // mastering-display limits for missing per-scene measurements.
+        if avg == 0 || min > avg || avg > max || max > 4095 {
+            return None;
+        }
+        Some(Self {
+            max_pq_y: f32::from(max) / 4095.0,
+            avg_pq_y: f32::from(avg) / 4095.0,
+        })
+    }
 }
 
 struct ResolvedDoviRpu {
@@ -49,11 +75,25 @@ impl DoviMetadataCache {
 
         let resolved = self.resolve(metadata)?;
         self.trace_metadata(&resolved, input.range);
+        // A reused color transform may belong to an earlier scene. Only
+        // use brightness metadata explicitly signaled by this RPU.
+        let level1 = match resolved
+            .rpu
+            .vdr_dm_data
+            .as_ref()
+            .and_then(|dm| dm.get_block(1))
+        {
+            Some(ExtMetadataBlock::Level1(l1)) if metadata.is_profile5() => {
+                SceneBrightness::from_pq(l1.min_pq, l1.max_pq, l1.avg_pq)
+            }
+            _ => None,
+        };
         let rendered = DoviRenderMetadata {
             placebo: map_dovi_metadata(&resolved.rpu, &resolved.mapping, &resolved.color)?,
             cache_key: metadata.rpu_payload.clone(),
             source_min_pq: resolved.color.source_min_pq,
             source_max_pq: resolved.color.source_max_pq,
+            level1,
         };
         self.rendered = Some(rendered.clone());
         Ok(Some(rendered))
@@ -81,6 +121,10 @@ impl DoviMetadataCache {
             cache_key,
             source_min_pq,
             source_max_pq,
+            level1: metadata
+                .level1()
+                .filter(|_| metadata.is_profile5())
+                .and_then(|l1| SceneBrightness::from_pq(l1.min_pq, l1.max_pq, l1.avg_pq)),
         };
         self.rendered = Some(rendered.clone());
         Ok(Some(rendered))
@@ -456,6 +500,11 @@ pub(super) fn apply_dovi_source_luminance_metadata(
     if metadata.source_max_pq != 0 {
         color.hdr.min_luma = pq_code_to_nits(metadata.source_min_pq);
         color.hdr.max_luma = pq_code_to_nits(metadata.source_max_pq);
+    }
+    // Match the CIE Y fields set by pl_map_avdovi_metadata in mpv.
+    if let Some(scene) = metadata.level1.filter(|_| *USE_LEVEL1) {
+        color.hdr.max_pq_y = scene.max_pq_y;
+        color.hdr.avg_pq_y = scene.avg_pq_y;
     }
 }
 

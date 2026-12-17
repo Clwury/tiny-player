@@ -140,6 +140,10 @@ impl Completion {
         let end = Instant::now();
         if let Ok(frame) = &frame {
             self.path.output = frame.output_name();
+            #[cfg(target_os = "linux")]
+            if let PresentedFrame::DmaBuf(frame) = frame {
+                self.path.size = frame.size;
+            }
         }
         state.finish_render(
             self.timing.active_duration(self.started, end),

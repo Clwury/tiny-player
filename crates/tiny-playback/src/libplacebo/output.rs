@@ -42,6 +42,12 @@ fn next_win32_signal(previous: u64, done: u64) -> Result<u64> {
 #[derive(Default)]
 pub(super) struct OutputPool {
     slots: Vec<Slot>,
+    #[cfg(target_os = "linux")]
+    resizing: bool,
+    #[cfg(target_os = "linux")]
+    scaler: scaling::Controller,
+    #[cfg(target_os = "linux")]
+    cached: Vec<(RenderSize, Vec<Slot>)>,
     key: Option<(u64, RenderSize)>,
     disabled: Option<u64>,
     // Keep at most one decoder surface until the next render. It can then
@@ -51,37 +57,132 @@ pub(super) struct OutputPool {
 
 impl OutputPool {
     pub(super) fn clear(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.resizing = false;
+            self.scaler = scaling::Controller::default();
+            self.cached.clear();
+        }
         self.slots.clear();
         self.previous_input.take();
         self.key = None;
     }
 
-    fn prepare(&mut self, epoch: u64, size: RenderSize) -> bool {
+    fn prepare(&mut self, epoch: u64, size: RenderSize, resizing: bool) -> bool {
+        #[cfg(target_os = "windows")]
+        let _ = resizing;
         if self.disabled == Some(epoch) {
             return false;
+        }
+        // Retiring a slot drains producer commands. On exit the first request
+        // may already target a cached size, before we see a resize hint.
+        // Leases still gate reuse, including imports in progress.
+        #[cfg(target_os = "linux")]
+        if (self.resizing || resizing)
+            && let Some((current, previous)) = self.key
+            && current == epoch
+            && previous != size
+        {
+            self.swap_size(previous, size);
+            self.key = Some((epoch, size));
         }
         if self.key != Some((epoch, size)) {
             self.clear();
             self.key = Some((epoch, size));
             self.disabled = None;
         }
+        #[cfg(target_os = "linux")]
+        {
+            self.resizing = resizing;
+        }
         true
     }
+
+    #[cfg(target_os = "linux")]
+    fn swap_size(&mut self, previous: RenderSize, size: RenderSize) {
+        // Bound retained allocations even when several fullscreen sizes
+        // were tried. Prefer the most recently used sizes.
+        const MAX_SPARE_POOLS: usize = 3;
+        let next = self
+            .cached
+            .iter()
+            .position(|(cached, _)| *cached == size)
+            .map(|i| self.cached.remove(i).1)
+            .unwrap_or_default();
+        let old = std::mem::replace(&mut self.slots, next);
+        if old.is_empty() || !fits_cache(old.iter().map(Slot::allocation_bytes)) {
+            return;
+        }
+        self.cached.push((previous, old));
+        while self.cached.len() > MAX_SPARE_POOLS
+            || !fits_cache(
+                self.cached
+                    .iter()
+                    .flat_map(|(_, slots)| slots)
+                    .map(Slot::allocation_bytes),
+            )
+        {
+            self.cached.remove(0);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn fits_cache(mut bytes: impl Iterator<Item = usize>) -> bool {
+    // UHD, 1080p and 720p use ~129 MiB combined at three BGRA8 slots
+    // each, before modifier and pitch alignment.
+    const MAX_CACHED_BYTES: usize = 144 * 1024 * 1024;
+    let mut remaining = MAX_CACHED_BYTES;
+    bytes.all(|size| {
+        if size == 0 || size > remaining {
+            return false;
+        }
+        remaining -= size;
+        true
+    })
 }
 
 impl LibplaceboToneMapper {
     pub(crate) fn render_external(
         &mut self,
         input: &DecodedFrame,
-        size: RenderSize,
+        target: RenderSize,
         output: &dyn Output,
+        #[cfg(target_os = "linux")] playback: scaling::Playback,
+        #[cfg(target_os = "linux")] generation: u64,
         timing: &mut RenderTiming,
     ) -> Result<Option<Frame>> {
+        #[cfg(target_os = "linux")]
+        let started = std::time::Instant::now();
         timing.enter(Stage::PoolPrepare);
         let epoch = output.epoch();
-        if size.width == 0 || size.height == 0 || !self.output.prepare(epoch, size) {
+        #[cfg(target_os = "linux")]
+        let size = if self.output.key.is_some_and(|(current, _)| current == epoch) {
+            self.output
+                .scaler
+                .output_size(playback, input.size, target, generation)
+        } else {
+            target
+        };
+        // Keep the alternate pool through both reduction and recovery.
+        #[cfg(target_os = "linux")]
+        let resizing = playback.resizing || size != target;
+        #[cfg(target_os = "windows")]
+        let (size, resizing) = (target, false);
+        if size.width == 0 || size.height == 0 || !self.output.prepare(epoch, size, resizing) {
             return Ok(None);
         }
+        #[cfg(target_os = "linux")]
+        let scaling = {
+            let scaling = self
+                .output
+                .scaler
+                .select(playback, input.size, target, generation);
+            timing.measure_gpu = self.output.scaler.measuring();
+            scaling
+        };
+        #[cfg(target_os = "windows")]
+        let scaling = timing::Scaling::Quality;
         let available = self.output.slots.iter_mut().position(Slot::available);
         let mut slot = match available {
             Some(index) => self.output.slots.swap_remove(index),
@@ -107,11 +208,12 @@ impl LibplaceboToneMapper {
             match &input.pixels {
                 FramePixels::RawVideo(raw) => {
                     let source = self.upload_source_frame(raw, input.size, timing)?;
-                    timing.render_image(self.renderer, &source.frame, &target)
+                    timing.render_image(self.renderer, &source.frame, &target, scaling)
                 }
                 FramePixels::DmaBufVideo(dmabuf) => {
                     let source = self.import_dmabuf_source_frame(dmabuf, input.size, timing)?;
-                    let rendered = timing.render_image(self.renderer, &source.frame, &target);
+                    let rendered =
+                        timing.render_image(self.renderer, &source.frame, &target, scaling);
                     if let Some(previous) = self.output.previous_input.replace(source) {
                         timing.enter(Stage::InputRelease);
                         previous.retire(timing);
@@ -126,7 +228,8 @@ impl LibplaceboToneMapper {
                         Err(_) => return Ok(None),
                     };
                     let mut access = source.release_vulkan_images_for_render(vulkan)?;
-                    let rendered = timing.render_image(self.renderer, &source.frame, &target);
+                    let rendered =
+                        timing.render_image(self.renderer, &source.frame, &target, scaling);
                     timing.enter(Stage::InputRelease);
                     source.hold_vulkan_images_after_render(self.gpu, &mut access)?;
                     rendered
@@ -149,6 +252,10 @@ impl LibplaceboToneMapper {
                         "video output: shared BGRA8, external timeline"
                     );
                 }
+                #[cfg(target_os = "linux")]
+                self.output
+                    .scaler
+                    .observe(started.elapsed(), timing.gpu_time);
                 self.output.slots.push(slot);
                 Ok(Some(frame))
             }
@@ -186,6 +293,57 @@ impl LibplaceboToneMapper {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cached_pool_is_bounded_and_invalidated_on_device_change_or_clear() {
+        let mib = 1024 * 1024;
+        assert!(fits_cache([16 * mib; 3].into_iter()));
+        assert!(fits_cache([3840 * 2160 * 4; MAX_SLOTS].into_iter()));
+        assert!(fits_cache([32 * mib; MAX_SLOTS].into_iter()));
+        let pools = [3840 * 2160, 1920 * 1080, 1280 * 720];
+        assert!(fits_cache(
+            pools.into_iter().flat_map(|pixels| [pixels * 4; MAX_SLOTS])
+        ));
+        assert!(fits_cache([144 * mib].into_iter()));
+        assert!(!fits_cache([96 * mib, 48 * mib, 1].into_iter()));
+        assert!(!fits_cache([7680 * 4320 * 4; MAX_SLOTS].into_iter()));
+        assert!(!fits_cache([0, mib].into_iter()));
+        assert!(!fits_cache([mib, usize::MAX].into_iter()));
+
+        let mut pool = OutputPool::default();
+        let small = RenderSize {
+            width: 1280,
+            height: 720,
+        };
+        let large = RenderSize {
+            width: 3840,
+            height: 2160,
+        };
+        assert!(pool.prepare(1, small, true));
+        pool.cached.push((large, Vec::with_capacity(MAX_SLOTS)));
+        assert!(pool.prepare(2, large, false));
+        assert_eq!(pool.slots.capacity(), 0);
+        assert!(pool.cached.is_empty());
+        assert!(!pool.resizing);
+        // Going back to the windowed size may be the very first resize
+        // request. The spare allocation is identified by its capacity here.
+        pool.cached.push((small, Vec::with_capacity(MAX_SLOTS)));
+        let window = RenderSize {
+            width: 1920,
+            height: 1080,
+        };
+        pool.cached.push((window, Vec::with_capacity(1)));
+        assert!(pool.prepare(2, small, true));
+        assert_eq!(pool.slots.capacity(), MAX_SLOTS);
+        assert_eq!(pool.cached.len(), 1);
+        assert!(pool.prepare(2, window, false));
+        assert_eq!(pool.slots.capacity(), 1);
+        assert!(pool.cached.is_empty());
+        pool.cached.push((large, Vec::new()));
+        pool.clear();
+        assert!(pool.cached.is_empty());
+    }
+
     #[test]
     fn win32_timeline_follows_skipped_frames_and_repeated_draws() {
         let first = next_win32_signal(0, 0).unwrap();
@@ -207,17 +365,18 @@ mod tests {
             width: 320,
             height: 180,
         };
-        assert!(pool.prepare(7, size));
+        assert!(pool.prepare(7, size, false));
         pool.clear();
         pool.disabled = Some(7);
         assert!(!pool.prepare(
             7,
             RenderSize {
                 width: 640,
-                height: 360
-            }
+                height: 360,
+            },
+            false
         ));
-        assert!(pool.prepare(8, size));
+        assert!(pool.prepare(8, size, false));
         assert_eq!(pool.disabled, None);
         assert_eq!(pool.key, Some((8, size)));
     }

@@ -210,12 +210,75 @@ fn dolby_vision_hdr_metadata_preserves_default_when_source_luminance_is_unknown(
         cache_key: Vec::new(),
         source_min_pq: 0,
         source_max_pq: 0,
+        level1: None,
     };
 
     apply_dovi_source_luminance_metadata(&mut color, &metadata);
 
     assert_eq!(color.hdr.min_luma, min_luma);
     assert_eq!(color.hdr.max_luma, max_luma);
+}
+
+#[test]
+fn missing_or_invalid_scene_pq_requires_peak_detection() {
+    for (min, max, avg) in [
+        (0, 0, 0),
+        (0, 2500, 0),
+        (0, 4096, 1),
+        (20, 100, 10),
+        (1, 2, 3),
+    ] {
+        assert!(dovi::SceneBrightness::from_pq(min, max, avg).is_none());
+    }
+}
+
+#[test]
+fn profile5_scene_brightness_tracks_the_current_rpu_and_never_leaks_to_missing_frames() {
+    use crate::render_host::FrameDynamicMetadata;
+    use dolby_vision::rpu::{
+        extension_metadata::blocks::{ExtMetadataBlock, ExtMetadataBlockLevel1},
+        generate::{GenerateConfig, GenerateProfile},
+    };
+    let mut rpu = DoviRpu::profile5_config(&GenerateConfig {
+        profile: GenerateProfile::Profile5,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut cache = DoviMetadataCache::default();
+    for pair in [
+        Some((3383, 819)),
+        Some((2200, 500)),
+        None,
+        Some((3383, 819)),
+    ] {
+        let dm = rpu.vdr_dm_data.as_mut().unwrap();
+        dm.remove_metadata_level(1);
+        if let Some((max, avg)) = pair {
+            dm.add_metadata_block(ExtMetadataBlock::Level1(ExtMetadataBlockLevel1::new(
+                2, max, avg,
+            )))
+            .unwrap();
+        }
+        let payload = rpu.write_rpu().unwrap();
+        let input = RawVideoFrame {
+            format: RawVideoFormat::P010Le,
+            color: FrameColor::DolbyVisionProfile5,
+            range: RawVideoRange::Full,
+            chroma_site: RawVideoChromaSite::Left,
+            metadata: Some(FrameDynamicMetadata {
+                dolby_vision: Some(DoviFrameMetadata::from_rpu_payload(&payload).unwrap()),
+                ffmpeg_dovi: None,
+            }),
+            planes: RawVideoPlanes::Owned(Vec::new()),
+        };
+        let prepared = cache.prepare_raw_video(&input).unwrap().unwrap();
+        let mut color = unsafe { source_color_space(input.color) };
+        apply_dovi_source_luminance_metadata(&mut color, &prepared);
+        assert_eq!(prepared.level1.is_some(), pair.is_some());
+        let (max, avg) = pair.filter(|_| *dovi::USE_LEVEL1).unwrap_or((0, 0));
+        assert_approx_eq(color.hdr.max_pq_y, f32::from(max) / 4095.);
+        assert_approx_eq(color.hdr.avg_pq_y, f32::from(avg) / 4095.);
+    }
 }
 
 #[test]

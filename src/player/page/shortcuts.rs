@@ -32,19 +32,13 @@ impl PlaybackPage {
     ) -> bool {
         match shortcut {
             PlaybackShortcut::TogglePlayback => self.toggle_playback_pause_command(cx),
-            PlaybackShortcut::ToggleFullscreen => {
-                self.reset_fullscreen_controls();
-                window.toggle_fullscreen();
-                cx.notify();
-            }
+            PlaybackShortcut::ToggleFullscreen => self.toggle_playback_fullscreen(window, cx),
             PlaybackShortcut::Escape => {
                 if self.close_episode_list(cx) {
                     return true;
                 }
                 if window.is_fullscreen() {
-                    self.reset_fullscreen_controls();
-                    window.toggle_fullscreen();
-                    cx.notify();
+                    self.toggle_playback_fullscreen(window, cx);
                 } else {
                     self.back_to_detail(window, cx);
                 }

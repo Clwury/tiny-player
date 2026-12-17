@@ -26,37 +26,55 @@ fn dma_buf_gpui_playback() {
     let (mut backend, mut presenter) = load(&file);
     let mut tiles = std::collections::HashSet::new();
     let mut distinct = std::collections::HashSet::new();
+    let resizing = dest.clone().during_resize();
+    let mut reused = false;
+    let mut retained = None;
     for i in 0..24 {
-        let size = if i < 16 {
-            RenderSize {
-                width: 320,
-                height: 192,
-            }
-        } else {
+        let size = if (12..18).contains(&i) {
             RenderSize {
                 width: 160,
                 height: 96,
             }
+        } else {
+            RenderSize {
+                width: 320,
+                height: 192,
+            }
         };
-        let frame = next_frame(&mut backend, &mut presenter, &dest, size);
+        let destination = if matches!(i, 10 | 11 | 16 | 17) {
+            &resizing
+        } else {
+            &dest
+        };
+        let frame = next_frame(&mut backend, &mut presenter, destination, size);
         let PresentedFrame::DmaBuf(frame) = frame else {
             panic!("unexpected readback at frame {i}")
         };
-        if i < 16 {
-            tiles.insert(
-                frame
-                    .target::<Target>()
-                    .unwrap()
-                    .ready
-                    .get()
-                    .unwrap()
-                    .tile()
-                    .texture_id,
-            );
+        let tile = frame
+            .target::<Target>()
+            .unwrap()
+            .ready
+            .get()
+            .unwrap()
+            .tile()
+            .texture_id;
+        if i < 12 {
+            tiles.insert(tile);
+        } else if i >= 18 {
+            reused |= tiles.contains(&tile);
+            if let Some((leased, _)) = &retained {
+                assert_ne!(&tile, leased, "overwrote an outstanding scene lease");
+            }
         }
         let image = image(frame).unwrap();
         assert_eq!(image.size(0).width.0, size.width as i32);
         assert!(image.as_bytes(0).is_none());
+        if i == 11 {
+            retained = Some((tile, image.clone()));
+        }
+        if i == 18 {
+            retained = None;
+        }
         window
             .update(&mut cx, |view, _, cx| {
                 view.frame = Some(image);
@@ -83,6 +101,7 @@ fn dma_buf_gpui_playback() {
     assert!(output.dma_buf_imports <= 6, "{output:?}");
     assert_eq!(output.bgra_bytes, 0, "{output:?}");
     assert!((2..=3).contains(&tiles.len()), "{tiles:?}");
+    assert!(reused, "returning to the first size lost the imported pool");
     assert!(distinct.len() > 12, "stale video content");
     // The scene outlives the producer. Keep sampling it after playback shutdown.
     drop(presenter);

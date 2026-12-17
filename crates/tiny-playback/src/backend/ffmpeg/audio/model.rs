@@ -39,6 +39,10 @@ impl AudioClockHandle {
         Self { shared, timeline }
     }
 
+    pub(in crate::backend::ffmpeg) fn requested_playback_rate(&self) -> f64 {
+        self.shared.control.playback_rate()
+    }
+
     pub(in crate::backend::ffmpeg) fn played_timeline_nsecs(&self) -> Option<u64> {
         (self.timeline.active() && !self.shared.underrun_active.load(Ordering::Acquire)).then(
             || {

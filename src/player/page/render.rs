@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::paint::device_bounds;
 
 use gpui::{Animation, AnimationExt as _, Transformation, percentage};
 
@@ -106,11 +107,18 @@ pub(super) fn aspect_fit_bounds(
     ))
 }
 
-pub(super) fn render_output_size(bounds: Bounds<Pixels>, source: RenderSize) -> Option<RenderSize> {
-    let (width, height) = normalize_video_viewport(aspect_fit_bounds(bounds, source)?)?;
-    Some(RenderSize {
-        width: width.min(source.width),
-        height: height.min(source.height),
+pub(super) fn render_output_size(
+    window: &Window,
+    bounds: Bounds<Pixels>,
+    source: RenderSize,
+) -> Option<RenderSize> {
+    // Match VideoFrameElement and GPUI's paint_image. Snap the fitted edges
+    // in device pixels before rounding away any fractional layout coordinates.
+    let fitted = aspect_fit_bounds(bounds, source)?;
+    let size = device_bounds(window, fitted).size;
+    (size.width > 0 && size.height > 0).then_some(RenderSize {
+        width: source.width.min(size.width as u32),
+        height: source.height.min(size.height as u32),
     })
 }
 
@@ -396,42 +404,68 @@ mod tests {
         assert_eq!(normalize_video_viewport(fitted), Some((639, 359)));
     }
 
-    #[test]
-    fn render_output_size_uses_aspect_fitted_viewport() {
-        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
-
-        assert_eq!(
-            render_output_size(
-                bounds,
-                RenderSize {
-                    width: 3840,
-                    height: 1600,
-                },
-            ),
-            Some(RenderSize {
-                width: 1920,
-                height: 800,
-            })
-        );
-    }
-
-    #[test]
-    fn render_output_size_does_not_upscale_past_source() {
-        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(3840.0), px(2160.0)));
-
-        assert_eq!(
-            render_output_size(
-                bounds,
-                RenderSize {
-                    width: 1280,
-                    height: 720,
-                },
-            ),
-            Some(RenderSize {
+    #[gpui::test]
+    fn render_output_size_tracks_device_scale_and_caps_at_source(cx: &mut TestAppContext) {
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(2560.0), px(1440.0)));
+        let source = RenderSize {
+            width: 3840,
+            height: 2160,
+        };
+        cx.add_empty_window().update(|window, _| {
+            for (scale, width, height) in [
+                (1.0, 2560, 1440),
+                (1.25, 3200, 1800),
+                (1.5, 3840, 2160),
+                (2.0, 3840, 2160),
+            ] {
+                window.set_scale_factor(scale);
+                assert_eq!(
+                    render_output_size(window, bounds, source),
+                    Some(RenderSize { width, height })
+                );
+            }
+            let hd = RenderSize {
                 width: 1280,
                 height: 720,
-            })
-        );
+            };
+            assert_eq!(render_output_size(window, bounds, hd), Some(hd));
+        });
+    }
+
+    #[gpui::test]
+    fn render_output_size_snaps_fitted_edges_without_black_bars(cx: &mut TestAppContext) {
+        cx.add_empty_window().update(|window, _| {
+            window.set_scale_factor(1.5);
+            let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+            let wide = RenderSize {
+                width: 3840,
+                height: 1600,
+            };
+            assert_eq!(
+                render_output_size(window, bounds, wide),
+                Some(RenderSize {
+                    width: 2880,
+                    height: 1200
+                })
+            );
+
+            let square = RenderSize {
+                width: 2048,
+                height: 2048,
+            };
+            // The left and right edges round to 0 and 961, even though
+            // rounding the width alone would yield 960.
+            let fractional = Bounds::new(point(px(0.25), px(0.0)), size(px(640.25), px(640.25)));
+            assert_eq!(
+                render_output_size(window, fractional, square),
+                Some(RenderSize {
+                    width: 961,
+                    height: 960
+                })
+            );
+            let tiny = Bounds::new(point(px(0.0), px(0.0)), size(px(0.1), px(0.1)));
+            assert_eq!(render_output_size(window, tiny, square), None);
+        });
     }
 
     #[test]

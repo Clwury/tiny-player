@@ -14,6 +14,30 @@ const GPU_SAMPLE_INTERVAL: u64 = 15;
 static DELAYED_PEAK: LazyLock<bool> =
     LazyLock::new(|| std::env::var_os("TINY_PLAYER_DELAYED_PEAK").is_none_or(|v| v != "0"));
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Scaling {
+    #[default]
+    Quality,
+    #[cfg(target_os = "linux")]
+    Balanced,
+    #[cfg(target_os = "linux")]
+    Performance,
+}
+
+fn render_params(scaling: Scaling) -> ffi::pl_render_params {
+    let mut params = unsafe { ffi::pl_render_default_params };
+    if scaling != Scaling::Quality {
+        params.plane_upscaler = &raw const ffi::pl_filter_bilinear;
+    }
+    #[cfg(target_os = "linux")]
+    if scaling == Scaling::Performance {
+        // Use the texture sampler for minification. Keep color, Dolby Vision,
+        // peak detection and the main image upscaler on the normal path.
+        params.downscaler = std::ptr::null();
+    }
+    params
+}
+
 // Both HDR10 and decoded Dolby Vision use PQ. Preserve the pinned renderer
 // preset (including a disabled detector) and never mutate libplacebo's globals.
 fn delayed_peak(
@@ -27,6 +51,13 @@ fn delayed_peak(
     let mut params = unsafe { *ffi::pl_render_default_params.peak_detect_params.as_ref()? };
     params.allow_delayed = true;
     Some(params)
+}
+
+fn has_dovi_level1(source: &ffi::pl_frame) -> bool {
+    source.repr.sys == ffi::pl_color_system_PL_COLOR_SYSTEM_DOLBYVISION
+        && !source.repr.dovi.is_null()
+        && source.color.hdr.max_pq_y > 0.0
+        && source.color.hdr.avg_pq_y > 0.0
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,7 +89,11 @@ pub(crate) struct RenderTiming {
     import_idle: Duration,
     per_frame: bool,
     sample_gpu: bool,
+    pub(super) measure_gpu: bool,
+    pub(super) gpu_time: Option<Duration>,
     delayed_peak: bool,
+    dovi_level1: bool,
+    scaling: Scaling,
     passes: Vec<gpu::Pass>,
 }
 
@@ -111,26 +146,34 @@ impl RenderTiming {
         renderer: ffi::pl_renderer,
         source: &ffi::pl_frame,
         target: &ffi::pl_frame,
+        scaling: Scaling,
     ) -> bool {
         self.enter(Stage::RenderImage);
-        let mut params = unsafe { ffi::pl_render_default_params };
-        let peak = delayed_peak(source.color.transfer, *DELAYED_PEAK);
+        self.scaling = scaling;
+        let mut params = render_params(scaling);
+        // libplacebo prefers supplied CIE Y values for tone mapping. A
+        // detector would still scan every pixel to fill already-set fields.
+        self.dovi_level1 = has_dovi_level1(source);
+        let peak = delayed_peak(source.color.transfer, !self.dovi_level1 && *DELAYED_PEAK);
         self.delayed_peak = peak.is_some();
-        if let Some(peak) = peak.as_ref() {
+        if self.dovi_level1 {
+            params.peak_detect_params = std::ptr::null();
+        } else if let Some(peak) = peak.as_ref() {
             params.peak_detect_params = peak;
         }
-        let mut capture;
-        if self.sample_gpu {
-            capture = gpu::Capture {
-                since: Instant::now(),
-                passes: &mut self.passes,
-            };
+        let mut capture = gpu::Capture {
+            since: Instant::now(),
+            passes: self.sample_gpu.then_some(&mut self.passes),
+            total: Some(Duration::ZERO),
+        };
+        if self.sample_gpu || self.measure_gpu {
             params.info_callback = Some(gpu::collect);
             params.info_priv = std::ptr::from_mut(&mut capture).cast();
         }
         // libplacebo consumes the detector and invokes the callback synchronously.
         // Both stack allocations stay alive until pl_render_image returns.
         let result = unsafe { ffi::pl_render_image(renderer, source, target, &params) };
+        self.gpu_time = capture.total.filter(|t| !t.is_zero());
         self.enter(Stage::Other);
         result
     }
@@ -149,6 +192,8 @@ pub(crate) struct Path {
 pub(crate) struct RenderStats {
     path: Option<Path>,
     delayed_peak: bool,
+    dovi_level1: bool,
+    scaling: Scaling,
     frames: u32,
     last_pts_ns: Option<u64>,
     sums: [Duration; STAGES],
@@ -173,11 +218,18 @@ impl RenderStats {
         timing.switch(Stage::Other, end);
         let cold = timing.elapsed[Stage::SlotNew as usize] > Duration::ZERO;
         let single = cold || path.output == "failed" || timing.per_frame;
-        if self.path != Some(path) || self.delayed_peak != timing.delayed_peak || single {
+        if self.path != Some(path)
+            || self.delayed_peak != timing.delayed_peak
+            || self.dovi_level1 != timing.dovi_level1
+            || self.scaling != timing.scaling
+            || single
+        {
             self.flush();
         }
         self.path = Some(path);
         self.delayed_peak = timing.delayed_peak;
+        self.dovi_level1 = timing.dovi_level1;
+        self.scaling = timing.scaling;
         self.last_pts_ns = pts_ns;
         self.frames += 1;
         self.import_idle += timing.import_idle;
@@ -201,6 +253,9 @@ impl RenderStats {
             input = path.input, output = path.output, color = ?path.color,
             source = ?path.source, size = ?path.size,
             delayed_peak = self.delayed_peak,
+            dovi_level1 = self.dovi_level1,
+            scaling = ?self.scaling,
+            bilinear_chroma = self.scaling != Scaling::Quality,
             frames = self.frames, last_pts_ns = ?self.last_pts_ns,
             render_total_ms = ms(self.sums.iter().sum()),
             render_max_ms = self.max.as_nanos() as f64 / 1e6,

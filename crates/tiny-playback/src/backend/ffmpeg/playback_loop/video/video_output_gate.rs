@@ -8,7 +8,10 @@ use std::{
 
 use crate::{
     backend::{BackendEvent, BackendEventKind},
-    render_host::{DecodedFrame, PlaybackSessionId, VideoOutputQueue, VideoOutputQueueAdmission},
+    render_host::{
+        DecodedFrame, PlaybackSessionId, VideoFrameTiming, VideoOutputQueue,
+        VideoOutputQueueAdmission,
+    },
 };
 
 use super::audio_output_gate::{
@@ -90,32 +93,42 @@ pub(in crate::backend::ffmpeg) fn audio_clock_availability(
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::backend::ffmpeg) fn admit_decoded_video_frame_to_vo(
-    frame: DecodedFrame,
+    frame: QueuedVideoFrame,
+    timing: Option<VideoFrameTiming>,
     session_id: PlaybackSessionId,
-    timeline_nsecs: u64,
     vo_queue: &VideoOutputQueue,
     frame_presented: &AtomicBool,
     position_reporter: &mut PositionReporter,
     event_tx: &Sender<BackendEvent>,
 ) -> bool {
     let started_at = Instant::now();
-    let admission = vo_queue.admit_presented_frame(session_id, frame);
+    let timeline_nsecs = frame.timeline_nsecs;
+    let admission = vo_queue.admit_frame(session_id, frame.frame, timing);
     let admission_elapsed = started_at.elapsed();
     log_vo_admission_timing(session_id, timeline_nsecs, admission_elapsed, admission);
     let backpressure = admission.before.render_backpressure;
-    if admission.dropped_backlogged() {
+    if admission.dropped_backlogged() || admission.result.dropped_oldest() {
+        let blocked_on = if admission.dropped_backlogged() {
+            PlaybackBlockReason::RenderWorker
+        } else {
+            PlaybackBlockReason::VideoOutputQueue
+        };
         tracing::debug!(
-            blocked_on = PlaybackBlockReason::RenderWorker.as_str(),
-            pts = timeline_nsecs,
+            blocked_on = blocked_on.as_str(),
+            vo_push_result = ?admission.result,
+            incoming_pts_ns = timeline_nsecs,
+            rendering = backpressure.rendering,
             vo_queued_frames = admission.after.queued_frames,
             vo_queue_capacity = admission.after.queue_capacity,
             vo_dropped_frames = admission.after.dropped_frames,
             pending_render_requests = backpressure.pending_requests,
             render_avg_ms = backpressure.average_render_nsecs as f64 / 1_000_000.0,
             render_last_ms = backpressure.last_render_nsecs as f64 / 1_000_000.0,
-            "VO dropped non-key video frame because rendering is backlogged"
+            "VO dropped video frame"
         );
-        return false;
+        if admission.dropped_backlogged() {
+            return false;
+        }
     }
     if !admission.accepted() {
         tracing::debug!(
@@ -337,11 +350,10 @@ pub(in crate::backend::ffmpeg) fn service_video_clocked_video_queue(
             break;
         };
         let timeline_nsecs = frame.timeline_nsecs;
-        let duration_nsecs = frame.duration_nsecs;
+        let timing = scheduler.presentation_timing(&frame);
         let admitted = present_video_frame_to_vo(
-            frame.frame,
-            timeline_nsecs,
-            Some(timeline_nsecs.saturating_add(duration_nsecs)),
+            frame,
+            timing,
             session_id,
             vo_queue,
             frame_presented,
@@ -446,9 +458,8 @@ fn video_clock_drain_allowed_while_audio_unavailable(audio_clock: AudioClockAvai
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::backend::ffmpeg) fn present_video_frame_to_vo(
-    frame: DecodedFrame,
-    timeline_nsecs: u64,
-    buffered_until_nsecs: Option<u64>,
+    frame: QueuedVideoFrame,
+    timing: Option<VideoFrameTiming>,
     session_id: PlaybackSessionId,
     vo_queue: &VideoOutputQueue,
     frame_presented: &AtomicBool,
@@ -456,18 +467,17 @@ pub(in crate::backend::ffmpeg) fn present_video_frame_to_vo(
     event_tx: &Sender<BackendEvent>,
     buffered_reporter: &mut BufferedReporter,
 ) -> bool {
+    let buffered_until_nsecs = frame.timeline_nsecs.saturating_add(frame.duration_nsecs);
     let admitted = admit_decoded_video_frame_to_vo(
         frame,
+        timing,
         session_id,
-        timeline_nsecs,
         vo_queue,
         frame_presented,
         position_reporter,
         event_tx,
     );
-    if let Some(buffered_until_nsecs) = buffered_until_nsecs {
-        buffered_reporter.report_video_timeline_nsecs(buffered_until_nsecs, session_id, event_tx);
-    }
+    buffered_reporter.report_video_timeline_nsecs(buffered_until_nsecs, session_id, event_tx);
     admitted
 }
 
@@ -794,9 +804,8 @@ pub(in crate::backend::ffmpeg) fn service_video_clocked_decoded_video_frame(
             "presenting first FFmpeg video frame after start gate"
         );
         let admitted = present_video_frame_to_vo(
-            frame,
-            timeline_nsecs,
-            Some(timeline_nsecs.saturating_add(duration_nsecs)),
+            QueuedVideoFrame::new(frame, timeline_nsecs, duration_nsecs),
+            None,
             session_id,
             vo_queue,
             frame_presented,

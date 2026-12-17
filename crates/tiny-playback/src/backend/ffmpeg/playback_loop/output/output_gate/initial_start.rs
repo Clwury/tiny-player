@@ -718,11 +718,9 @@ fn publish_initial_video_for_audio_commit(
             source_duration_nsecs: frame.source_duration_nsecs,
         };
         let timeline_nsecs = frame.timeline_nsecs;
-        let duration_nsecs = frame.duration_nsecs;
         let admitted = present_video_frame_to_vo(
-            frame.frame,
-            timeline_nsecs,
-            Some(timeline_nsecs.saturating_add(duration_nsecs)),
+            frame,
+            None,
             session_id,
             vo_queue,
             frame_presented,

@@ -21,8 +21,9 @@ pub(crate) use raw::{
 pub(crate) use slot::{FrameBufferPool, PooledBytes};
 #[allow(unused_imports)]
 pub(crate) use video_output_queue::{
-    RenderBackpressure, VideoOutputQueue, VideoOutputQueueAdmission, VideoOutputQueuePushResult,
-    VideoOutputQueueSnapshot, VideoPresentation, VulkanPrewarmStatus, VulkanPrewarmTicket,
+    RenderBackpressure, VIDEO_MINIMUM_PRESENT_INTERVAL, VideoFrameTiming, VideoOutputQueue,
+    VideoOutputQueueAdmission, VideoOutputQueuePushResult, VideoOutputQueueSnapshot,
+    VideoPresentation, VulkanPrewarmStatus, VulkanPrewarmTicket,
 };
 pub(crate) use vulkan::{
     FfmpegAvBufferRef, FfmpegFrameRef, VulkanDecodeDevice, VulkanDecodeQueue, VulkanDecodeQueues,

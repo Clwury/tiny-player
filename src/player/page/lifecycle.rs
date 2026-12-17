@@ -155,6 +155,10 @@ impl PlaybackPage {
         cx: &mut Context<Self>,
     ) {
         self.reset_fullscreen_controls();
+        #[cfg(target_os = "linux")]
+        self.presentation
+            .frame
+            .begin_fullscreen_transition(self.session.timeline().paused, window.is_fullscreen());
         window.toggle_fullscreen();
         cx.notify();
     }

@@ -67,11 +67,13 @@ fn main() {
     let ffmpeg_vulkan_builder = bindgen::Builder::default()
         .header_contents(
             "ffmpeg_vulkan_wrapper.h",
-            "#include <libavutil/hwcontext_vulkan.h>\n#include <libavutil/hwcontext_drm.h>\n",
+            "#include <libavutil/hwcontext_vulkan.h>\n#include <libavutil/hwcontext_drm.h>\n#include <libavutil/dovi_meta.h>\n",
         )
         .allowlist_type("AVVkFrame")
         .allowlist_type("AVVulkan.*")
         .allowlist_type("AVDRM.*")
+        .allowlist_type("AVDOVIDmData")
+        .allowlist_var("AV_DOVI_MAX_EXT_BLOCKS")
         .allowlist_type("Vk.*")
         .allowlist_type("PFN_vkGetPhysicalDeviceProperties2")
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))

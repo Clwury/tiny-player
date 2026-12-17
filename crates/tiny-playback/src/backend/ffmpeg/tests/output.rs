@@ -2568,6 +2568,34 @@ fn demux_read_blocks_until_output_gate_finishes_rebuffering() {
 }
 
 #[test]
+fn video_presentation_timing_scales_lead_lag_and_hold_without_inflating_budget() {
+    let now = Instant::now();
+    let mut frame = test_queued_video_frame(1_000_000_000);
+    frame.source_duration_nsecs = 40_000_000;
+    frame.duration_nsecs = 400_000_000;
+    let mut scheduler = PlaybackScheduler::new(1_000_000_000);
+    scheduler.set_playback_rate(2.0);
+    let video_clock = scheduler.presentation_timing(&frame).unwrap();
+    assert_eq!(video_clock.budget, Duration::from_millis(20));
+    assert_eq!(
+        video_clock.end - video_clock.target,
+        Duration::from_millis(200)
+    );
+    let early = frame.presentation_timing(now, 980_000_000, 2.0).unwrap();
+    assert_eq!(early.target, now + Duration::from_millis(10));
+    assert_eq!(early.end, now + Duration::from_millis(210));
+    assert_eq!(early.budget, Duration::from_millis(20));
+    let late = frame.presentation_timing(now, 1_020_000_000, 0.5).unwrap();
+    assert_eq!(late.target, now - Duration::from_millis(40));
+    assert_eq!(late.budget, Duration::from_millis(80));
+    for rate in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(frame.presentation_timing(now, 0, rate).is_none());
+    }
+    frame.source_duration_nsecs = 0;
+    assert!(frame.presentation_timing(now, 0, 1.0).is_none());
+}
+
+#[test]
 fn audio_clock_video_frames_are_ready_with_small_present_lead() {
     let mut queue = VecDeque::new();
     queue.push_back(test_queued_video_frame(1_000_000_000));
@@ -2641,9 +2669,9 @@ fn audio_clock_present_uses_snapshot_timeline_without_reading_output_clock() {
     let pop_result = pop_audio_clocked_video_frame_with_policy(&mut queue, 1_015_000_000);
     if let Some(frame) = pop_result.frame {
         admit_decoded_video_frame_to_vo(
-            frame.frame,
+            frame,
+            None,
             PlaybackSessionId::default(),
-            frame.timeline_nsecs,
             &vo_queue,
             &frame_presented,
             &mut position_reporter,
