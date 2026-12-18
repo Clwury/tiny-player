@@ -318,7 +318,11 @@ fn episode_drawer_hides_controls_and_restores_them_when_dismissed(cx: &mut TestA
             assert_eq!(panel_fill.corner_radii.top_left, gpui::ScaledPixels(0.0));
             assert_eq!(panel_fill.corner_radii.top_right, gpui::ScaledPixels(0.0));
             // TestWindow uses system decorations on Linux.
-            let bottom_radius = if cfg!(any(target_os = "windows", target_os = "linux")) {
+            let bottom_radius = if cfg!(any(
+                target_os = "windows",
+                target_os = "linux",
+                target_os = "macos"
+            )) {
                 0.0
             } else {
                 (f32::from(theme.radius_lg) - 1.0).max(0.0) * window.scale_factor()

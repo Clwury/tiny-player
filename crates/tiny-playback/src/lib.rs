@@ -1,8 +1,8 @@
 //! Playback engine shared by the application's playback page and settings.
 //!
 //! This crate owns decoding, caching, audio, scheduling and video rendering.
-//! Outputs use owned BGRA pixels or leased DMA-BUF or Win32 textures. Window-system
-//! integration, Emby sessions and preference persistence belong to the caller.
+//! Outputs include owned BGRA pixels, CoreVideo buffers and leased DMA-BUF or
+//! Win32 textures. The caller owns window integration, Emby and preferences.
 //! Native frames, GPU resources and playback queues are private implementation
 //! details; [`VideoOutput`] only connects a backend to a [`VideoPresenter`].
 //!
@@ -23,9 +23,13 @@ mod dma_buf_output;
 #[cfg(target_os = "linux")]
 pub use dma_buf_output::{DmaBufDescriptor, DmaBufFrame, DmaBufOutput, DmaBufTarget};
 mod dovi;
+// macOS only needs profile detection until HDR mapping is available.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 mod ffmpeg_dovi;
+#[cfg(not(target_os = "macos"))]
 mod ffmpeg_vulkan;
 mod hardware_decode;
+#[cfg(not(target_os = "macos"))]
 mod libplacebo;
 mod rate;
 mod render_host;
@@ -52,6 +56,8 @@ pub use hardware_decode::{HardwareDecodeBackend, HardwareDecodeMode};
 pub use rate::{MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE, PlaybackRateChange, clamp_playback_rate};
 pub use render_host::frame::{PlaybackSessionId, RenderSize};
 pub use tracks::{PlaybackTrack, PlaybackTrackKind, PlaybackTrackSelection};
+#[cfg(target_os = "macos")]
+pub use video_presenter::CoreVideoFrame;
 pub use video_presenter::{
     PresentedFrame, VideoDestination, VideoOutput, VideoOutputStats, VideoPresenter,
     VideoPresenterSnapshot,

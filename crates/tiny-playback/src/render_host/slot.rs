@@ -50,6 +50,7 @@ impl PooledBytes {
         Self { bytes, pool: None }
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub fn extend_from_slice(&mut self, data: &[u8]) {
         self.bytes.extend_from_slice(data);
     }

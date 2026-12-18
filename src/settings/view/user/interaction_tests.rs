@@ -306,6 +306,9 @@ fn hardware_decode_selection_saves_only_changes_and_preserves_cache_preferences(
     for selector in [
         "hardware-decode-auto",
         "hardware-decode-off",
+        #[cfg(target_os = "macos")]
+        "hardware-decode-force-videotoolbox",
+        #[cfg(not(target_os = "macos"))]
         "hardware-decode-force-vulkan",
         #[cfg(target_os = "linux")]
         "hardware-decode-force-vaapi-vulkan",
@@ -323,6 +326,8 @@ fn hardware_decode_selection_saves_only_changes_and_preserves_cache_preferences(
     cx.run_until_parked();
     config.hardware_decode = if cfg!(target_os = "linux") {
         HardwareDecodeMode::ForceVaapiVulkan
+    } else if cfg!(target_os = "macos") {
+        HardwareDecodeMode::ForceVideoToolbox
     } else {
         HardwareDecodeMode::ForceVulkan
     };
@@ -341,6 +346,8 @@ fn user_auto_can_replace_saved_development_values_without_exposing_copyback(
     cx: &mut TestAppContext,
 ) {
     for hardware_decode in [
+        #[cfg(target_os = "macos")]
+        HardwareDecodeMode::ForceVideoToolboxCopy,
         HardwareDecodeMode::ForceVaapi,
         HardwareDecodeMode::AutoWithCopyback,
     ] {
@@ -353,7 +360,17 @@ fn user_auto_can_replace_saved_development_values_without_exposing_copyback(
         assert_eq!(root.read_with(cx, |root, _| root.changes), 0);
         click(cx, "hardware-decode-dropdown");
         assert!(cx.debug_bounds("hardware-decode-force-vaapi").is_none());
-        click(cx, "hardware-decode-development");
+        assert!(
+            cx.debug_bounds("hardware-decode-force-videotoolbox-copy")
+                .is_none()
+        );
+        let selector =
+            if cfg!(target_os = "macos") && hardware_decode == HardwareDecodeMode::ForceVaapi {
+                "hardware-decode-unsupported"
+            } else {
+                "hardware-decode-development"
+            };
+        click(cx, selector);
         assert_eq!(root.read_with(cx, |root, _| root.changes), 0);
         assert_eq!(root.read_with(cx, |root, _| root.saved.clone()), config);
         click(cx, "hardware-decode-dropdown");

@@ -57,7 +57,7 @@ impl PlaybackPresentationState {
     pub(super) fn release_images(&mut self) -> Vec<Arc<RenderImage>> {
         self.presentation_timers.close();
         let mut images = self.subtitle.images.update(None);
-        images.extend(self.frame.current.take());
+        images.extend(self.frame.current.take().and_then(VisibleFrame::into_image));
         images
     }
 }
@@ -91,7 +91,7 @@ pub(super) struct PlaybackFrameState {
     windowed_size: Option<RenderSize>,
     pub(super) viewport_bounds: Option<Bounds<Pixels>>,
     pub(super) source_size: Option<RenderSize>,
-    pub(super) current: Option<Arc<RenderImage>>,
+    pub(super) current: Option<VisibleFrame>,
 }
 
 // The desktop animation competes with video for GPU time. Keep the same
@@ -161,8 +161,8 @@ impl PlaybackFrameState {
         Some(size)
     }
 
-    pub(super) fn current_id(&self) -> Option<gpui::ImageId> {
-        self.current.as_ref().map(|frame| frame.id)
+    pub(super) fn current_id(&self) -> Option<VisibleFrameId> {
+        self.current.as_ref().map(VisibleFrame::id)
     }
 }
 
@@ -210,7 +210,7 @@ impl PlaybackPage {
 
     pub(super) fn replace_visible_frame(
         &mut self,
-        frame: Arc<RenderImage>,
+        frame: VisibleFrame,
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
@@ -219,14 +219,14 @@ impl PlaybackPage {
             .frame
             .current
             .as_ref()
-            .is_some_and(|current| current.id == frame.id)
+            .is_some_and(|current| current.id() == frame.id())
         {
             self.presentation.frame.current = Some(frame);
             return;
         }
 
         let previous = self.presentation.frame.current.replace(frame);
-        if let Some(previous) = previous {
+        if let Some(previous) = previous.and_then(VisibleFrame::into_image) {
             defer_drop_frame(previous, window);
         }
     }
@@ -237,7 +237,13 @@ impl PlaybackPage {
             self.presentation.frame.fullscreen_transition = None;
             self.presentation.frame.windowed_size = None;
         }
-        if let Some(frame) = self.presentation.frame.current.take() {
+        if let Some(frame) = self
+            .presentation
+            .frame
+            .current
+            .take()
+            .and_then(VisibleFrame::into_image)
+        {
             defer_drop_frame(frame, window);
         }
     }
@@ -315,7 +321,9 @@ mod tests {
         frame.fullscreen_transition = Some((until, size));
         assert_eq!(frame.transition_size(now, true), None);
         assert_eq!(frame.transition_size(now, false), None);
-        frame.current = Some(render_image(BgraImage::new(vec![0; 4], 1, 1).unwrap()));
+        frame.current = Some(VisibleFrame::Image(render_image(
+            BgraImage::new(vec![0; 4], 1, 1).unwrap(),
+        )));
         frame.begin_fullscreen_transition(false, false);
         assert!(frame.fullscreen_transition.is_none());
     }
@@ -352,7 +360,7 @@ mod tests {
                 start_nsecs: 0,
                 end_nsecs: 1_000_000_000,
             };
-            page.presentation.frame.current = Some(video.clone());
+            page.presentation.frame.current = Some(VisibleFrame::Image(video.clone()));
             page.presentation.frame.source_size = Some(RenderSize {
                 width: 1,
                 height: 1,

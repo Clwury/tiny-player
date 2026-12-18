@@ -218,7 +218,15 @@ pub(super) fn playback_display_detail_section(
     presenter: VideoPresenterSnapshot,
 ) -> PlaybackDetailSection {
     let mut rows = vec![
-        PlaybackDetailRow::new("Context", "vulkan").inline(),
+        PlaybackDetailRow::new(
+            "Context",
+            if cfg!(target_os = "macos") {
+                "Metal"
+            } else {
+                "vulkan"
+            },
+        )
+        .inline(),
         PlaybackDetailRow::new(
             "Dropped Frames",
             format!("{} (output)", presenter.dropped_frames),
@@ -233,8 +241,36 @@ pub(super) fn playback_display_detail_section(
         ));
         #[cfg(target_os = "windows")]
         let (backend, frames, imports) = ("D3D11", stats.win32_frames, stats.win32_imports);
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         let (backend, frames, imports) = ("DMA-BUF", stats.dma_buf_frames, stats.dma_buf_imports);
+        #[cfg(target_os = "macos")]
+        rows.push(PlaybackDetailRow::new(
+            "Rendered",
+            format!(
+                "{} CoreVideo, {} CPU BGRA ({:.1} MiB)",
+                stats.core_video_frames,
+                stats.bgra_frames,
+                stats.bgra_bytes as f64 / 1048576.0
+            ),
+        ));
+        #[cfg(target_os = "macos")]
+        {
+            rows.push(PlaybackDetailRow::new(
+                "VT Copyback",
+                format!(
+                    "{} frames ({:.1} MiB)",
+                    stats.copyback_frames,
+                    stats.copyback_bytes as f64 / 1048576.0
+                ),
+            ));
+            if let Some(status) = stats.last_transfer_error {
+                rows.push(PlaybackDetailRow::new(
+                    "Last VT Error",
+                    format!("OSStatus {status}"),
+                ));
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
         rows.push(PlaybackDetailRow::new(
             "Rendered",
             format!(
@@ -258,6 +294,10 @@ pub(super) fn playback_video_detail_section(
     let mut rows = Vec::new();
     if let Some(backend) = info.hardware_decode_backend {
         let name = match backend {
+            #[cfg(target_os = "macos")]
+            HardwareDecodeBackend::VideoToolbox => "videotoolbox",
+            #[cfg(target_os = "macos")]
+            HardwareDecodeBackend::VideoToolboxCopy => "videotoolbox-copy",
             HardwareDecodeBackend::Vulkan => "vulkan",
             HardwareDecodeBackend::Vaapi => "vaapi-copy",
             HardwareDecodeBackend::VaapiVulkan => "vaapi-vulkan",

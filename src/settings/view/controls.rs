@@ -21,6 +21,10 @@ pub(crate) const BYTES_PER_GIB: u64 = 1024 * 1024 * 1024;
 
 pub(crate) const USER_HARDWARE_DECODE_DESCRIPTION: &str =
     "自动按平台和显卡选择 GPU 硬解，失败后回退软件解码；强制模式失败时报错。";
+#[cfg(target_os = "macos")]
+pub(crate) const DEVELOPMENT_HARDWARE_DECODE_DESCRIPTION: &str =
+    "自动依次尝试 VideoToolbox、回传内存和软件解码。强制模式失败时报错。";
+#[cfg(not(target_os = "macos"))]
 pub(crate) const DEVELOPMENT_HARDWARE_DECODE_DESCRIPTION: &str =
     "自动按平台和显卡选择硬解，Linux 下保留 VA-API 回传内存回退；强制模式失败时报错。";
 pub(crate) const PLAYBACK_DEBUG_LOG_LABEL: &str = "播放调试日志";
@@ -201,6 +205,13 @@ pub(crate) fn hardware_decode_selector(
             "关闭（软件解码）",
             HardwareDecodeMode::Off,
         ),
+        #[cfg(target_os = "macos")]
+        (
+            "hardware-decode-force-videotoolbox",
+            "强制 VideoToolbox",
+            HardwareDecodeMode::ForceVideoToolbox,
+        ),
+        #[cfg(not(target_os = "macos"))]
         (
             "hardware-decode-force-vulkan",
             "强制 Vulkan",
@@ -224,10 +235,26 @@ pub(crate) fn hardware_decode_selector(
             ),
         );
     }
+    #[cfg(target_os = "macos")]
+    if mode == SettingsMode::Development {
+        options.push((
+            "hardware-decode-force-videotoolbox-copy",
+            "强制 VideoToolbox（回传内存）",
+            HardwareDecodeMode::ForceVideoToolboxCopy,
+        ));
+    }
     // Keep preferences from the other settings window visible without changing
     // their policy until the user explicitly selects this window's Auto option.
     if !options.iter().any(|(_, _, value)| *value == selected) {
-        let (id, label) = if selected == HardwareDecodeMode::Auto {
+        let (id, label) = if cfg!(target_os = "macos")
+            && matches!(
+                selected,
+                HardwareDecodeMode::ForceVaapi
+                    | HardwareDecodeMode::ForceVaapiVulkan
+                    | HardwareDecodeMode::ForceVulkan
+            ) {
+            ("hardware-decode-unsupported", "当前平台不支持此硬解")
+        } else if selected == HardwareDecodeMode::Auto {
             ("hardware-decode-user-auto", "自动（用户设置）")
         } else {
             ("hardware-decode-development", "自定义（开发设置）")

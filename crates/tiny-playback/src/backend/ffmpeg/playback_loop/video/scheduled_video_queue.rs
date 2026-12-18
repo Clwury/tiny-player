@@ -206,7 +206,7 @@ pub(in crate::backend::ffmpeg) fn queued_video_contiguous_buffered_until_from_ns
     )
 }
 
-fn queued_video_contiguous_frame_count_from_nsecs(
+pub(in crate::backend::ffmpeg) fn queued_video_contiguous_frame_count_from_nsecs(
     queued_video_frames: &VecDeque<QueuedVideoFrame>,
     timeline_nsecs: u64,
 ) -> usize {

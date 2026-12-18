@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh.md)
 
-Tiny Player is a native Emby desktop client for Linux and Windows, built with Rust and GPUI. It uses FFmpeg for decoding, with Vulkan and libplacebo handling video rendering and color processing.
+Tiny Player is a native Emby desktop client for Linux, Windows and macOS, built with Rust and GPUI. FFmpeg handles decoding. Linux and Windows use Vulkan and libplacebo for rendering. macOS displays SDR video through GPUI Metal.
 
 ## Features
 
@@ -10,11 +10,11 @@ Tiny Player is a native Emby desktop client for Linux and Windows, built with Ru
 - **Library browsing**: Browse movie and TV posters, search, manage favorites, continue watching, and select seasons and episodes.
 - **Media details**: View title logos, overviews, ratings, runtime, release dates, resolution, and dynamic range information.
 - **Playback and track selection**: Choose video versions, audio tracks, and subtitles, set language preferences, and sync playback progress.
-- **Video processing**: Software decoding, Vulkan hardware decoding, VA-API copyback or direct Vulkan mapping on Linux, and HDR tone mapping. Hardware decoding support depends on the GPU, driver, and video codec.
+- **Video processing**: Software decoding on all platforms, VideoToolbox on macOS, VA-API on Linux, and Vulkan decoding and HDR tone mapping on Linux and Windows. Hardware decoding support depends on the GPU, driver, and video codec.
 - **Playback controls**: Fullscreen, playback speed adjustment, subtitle size and position, a playback information overlay, and configurable memory and disk caches.
 - **Subtitle appearance**: Text subtitle color, outline toggle and background presets, plus subtitle size and remembered vertical position. Bitmap subtitles keep their original styling and follow size, position and timing only.
 - **Gamepad playback shortcuts**: Standard gamepad buttons control playback, seeking, volume, speed, subtitle size and position, and returning to media details.
-- **Keep awake during video playback**: Request inhibition of automatic screen locking, display power saving, and sleep; release the request when paused, buffering pauses playback, playback ends, or the player closes.
+- **Keep awake during video playback**: On Linux and Windows, request inhibition of automatic screen locking, display power saving, and sleep; release the request when paused, buffering pauses playback, playback ends, or the player closes.
 
 ## Screenshots
 
@@ -28,7 +28,8 @@ Tiny Player is a native Emby desktop client for Linux and Windows, built with Ru
 | --- | --- |
 | Linux prebuilt bundle | x86_64 GNU/Linux, glibc 2.39 or later, and a Wayland or X11 desktop session |
 | Windows portable bundle | Windows 10 22H2 / Windows 11 x64, with a GPU and driver supporting Direct3D 11 |
-| Video processing | A working Vulkan GPU driver, including when software decoding is used |
+| Linux and Windows video processing | A working Vulkan GPU driver, including when software decoding is used |
+| macOS source build | Metal-capable Mac. SDR playback tested on Apple Silicon. No Vulkan or libplacebo required. |
 
 The Linux prebuilt bundle includes FFmpeg, libplacebo, and selected dependencies. The system must also provide a Vulkan loader, ALSA and audio configuration, Fontconfig, FreeType, fonts, XKB keyboard data, system CA certificates, and GCC/C++ runtime libraries compatible with Ubuntu 24.04 (GCC 13) or later. The glibc 2.39 baseline applies to the prebuilt bundle; requirements for other builds depend on their build environment and dependencies.
 
@@ -124,6 +125,17 @@ Building the bundle requires the Rust MSVC toolchain (1.100 or later), Visual St
 ```
 
 The script prepares native dependencies and generates the application directory and ZIP in `dist/`. See the [Windows packaging guide](docs/windows-packaging.md) for environment setup, offline builds, and validation commands.
+
+### macOS Source Build
+
+Install Rust 1.100 or later, Xcode Command Line Tools, pkg-config and FFmpeg 8.1 or 9.x with VideoToolbox enabled. To install the native dependencies with Homebrew and start the app, run
+
+```sh
+brew install pkgconf ffmpeg
+cargo run --locked --bin tiny-player
+```
+
+Auto tries VideoToolbox first and falls back to software decoding. Set `TINY_HWDEC=off` or `TINY_HWDEC=videotoolbox` to test either path. Choose an SDR source for PQ, HLG or Dolby Vision Profile 5 content. See [macOS playback and tests](docs/gpui-video-macos.md).
 
 ### Running from Source
 

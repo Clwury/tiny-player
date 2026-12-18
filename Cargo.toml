@@ -3,7 +3,7 @@ name = "tiny-player"
 version = "0.1.8-rc.6"
 edition = "2024"
 rust-version = "1.100"
-description = "Native Emby desktop client with FFmpeg and Vulkan playback"
+description = "Native Emby desktop client with FFmpeg and platform video rendering"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Clwury/tiny-player"
 
@@ -50,6 +50,15 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 unicode-segmentation = "1.12"
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
+objc2-core-foundation = "0.3.2"
+objc2-core-video = "0.3.2"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform = { version = "0.3.0", features = ["test-support", "runtime_shaders"] }
+gpui_platform_apple = { version = "0.3.0", features = ["test-support", "runtime_shaders"] }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support", "leak-detection"] }

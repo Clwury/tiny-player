@@ -24,6 +24,13 @@ impl Decoder {
     ) -> std::result::Result<Self, String> {
         if hw_mode.allows_fallback() {
             let preferred = find_decoder(stream)?;
+            #[cfg(target_os = "macos")]
+            let supports_hardware = super::super::hw::find_hardware_decoder(
+                preferred,
+                HardwareDecodeMode::ForceVideoToolbox,
+            )
+            .is_ok();
+            #[cfg(not(target_os = "macos"))]
             let supports_hardware =
                 super::super::hw::find_hardware_decoder(preferred, HardwareDecodeMode::ForceVulkan)
                     .is_ok()
@@ -66,10 +73,23 @@ impl Decoder {
         requested_mode: HardwareDecodeMode,
         plan: Option<&super::super::hw::AutoDecodePlan>,
     ) -> Result<Self, String> {
+        #[cfg(target_os = "macos")]
+        if candidate.should_try_hardware() && !candidate.uses_videotoolbox() {
+            return Err(format!(
+                "macOS 不支持 {candidate:?}，请选择 VideoToolbox、自动或软件解码"
+            ));
+        }
+        #[cfg(not(target_os = "macos"))]
+        if candidate.uses_videotoolbox() {
+            return Err("VideoToolbox 硬件解码仅支持 macOS".into());
+        }
         let preferred = find_decoder(stream)?;
         let backend = match candidate {
             HardwareDecodeMode::ForceVaapi => "VA-API",
             HardwareDecodeMode::ForceVaapiVulkan => "VA-API/Vulkan",
+            HardwareDecodeMode::ForceVideoToolbox | HardwareDecodeMode::ForceVideoToolboxCopy => {
+                "VideoToolbox"
+            }
             _ => "Vulkan",
         };
         let decoder = if candidate.uses_vaapi() {
@@ -82,19 +102,23 @@ impl Decoder {
         let video_hw = if !candidate.should_try_hardware() {
             None
         } else {
-            Some(
-                if let Some(plan) = plan {
-                    VideoHwDecodeContext::try_create_for_auto(decoder, candidate, plan)
-                } else if candidate.uses_vaapi() {
-                    VideoHwDecodeContext::try_create_vaapi(
-                        decoder,
-                        candidate == HardwareDecodeMode::ForceVaapiVulkan,
-                    )
-                } else {
-                    VideoHwDecodeContext::try_create(decoder)
-                }
-                .map_err(|error| format!("FFmpeg {backend} 硬解不可用：{error}"))?,
-            )
+            #[cfg(target_os = "macos")]
+            let hardware = VideoHwDecodeContext::try_create_videotoolbox(
+                candidate == HardwareDecodeMode::ForceVideoToolboxCopy,
+                plan,
+            );
+            #[cfg(not(target_os = "macos"))]
+            let hardware = if let Some(plan) = plan {
+                VideoHwDecodeContext::try_create_for_auto(decoder, candidate, plan)
+            } else if candidate.uses_vaapi() {
+                VideoHwDecodeContext::try_create_vaapi(
+                    decoder,
+                    candidate == HardwareDecodeMode::ForceVaapiVulkan,
+                )
+            } else {
+                VideoHwDecodeContext::try_create(decoder)
+            };
+            Some(hardware.map_err(|error| format!("FFmpeg {backend} 硬解不可用：{error}"))?)
         };
         let decoder_context =
             Self::open_with_decoder(stream, decoder, video_hw, requested_mode, None)?;
@@ -161,11 +185,12 @@ impl Decoder {
             ));
         }
         let libavcodec_version = unsafe { ffi::avcodec_version() };
-        let requested_thread_count = if decoder_context.hardware_decode_backend()
-            == Some(HardwareDecodeBackend::VaapiVulkan)
+        let requested_thread_count = if (cfg!(target_os = "macos")
+            && decoder_context.is_hardware_accelerated())
+            || decoder_context.hardware_decode_backend() == Some(HardwareDecodeBackend::VaapiVulkan)
         {
-            // Reserve surfaces for asynchronous rendering and the codec DPB,
-            // including VA-API drivers with a 32-picture limit.
+            // Limit decoder surfaces in flight for VideoToolbox and VA-API
+            // mapping. Both share a bounded external surface budget.
             1
         } else if !decoder_context
             .video_hw

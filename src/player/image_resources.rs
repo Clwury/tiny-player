@@ -24,18 +24,74 @@ pub(super) fn video_destination(window: &Window) -> tiny_playback::VideoDestinat
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let _ = window;
-    tiny_playback::VideoDestination::default()
+    #[cfg(target_os = "macos")]
+    {
+        tiny_playback::VideoDestination::core_video()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tiny_playback::VideoDestination::default()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum VisibleFrameId {
+    Image(gpui::ImageId),
+    #[cfg(target_os = "macos")]
+    Surface(u64),
+}
+
+#[derive(Clone)]
+pub(super) enum VisibleFrame {
+    Image(Arc<RenderImage>),
+    #[cfg(target_os = "macos")]
+    Surface {
+        id: u64,
+        buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+    },
+}
+
+impl VisibleFrame {
+    pub(super) fn id(&self) -> VisibleFrameId {
+        match self {
+            Self::Image(image) => VisibleFrameId::Image(image.id),
+            #[cfg(target_os = "macos")]
+            Self::Surface { id, .. } => VisibleFrameId::Surface(*id),
+        }
+    }
+
+    // Only atlas images require deferred eviction. GPUI retains surface
+    // buffers in its scene and the Metal renderer retains the plane textures.
+    pub(super) fn into_image(self) -> Option<Arc<RenderImage>> {
+        match self {
+            Self::Image(image) => Some(image),
+            #[cfg(target_os = "macos")]
+            Self::Surface { .. } => None,
+        }
+    }
 }
 
 pub(super) fn presented_image(
     frame: tiny_playback::PresentedFrame,
-) -> anyhow::Result<Arc<RenderImage>> {
+) -> anyhow::Result<VisibleFrame> {
     match frame {
-        tiny_playback::PresentedFrame::Bgra(image) => Ok(render_image(image)),
+        tiny_playback::PresentedFrame::Bgra(image) => Ok(VisibleFrame::Image(render_image(image))),
+        #[cfg(target_os = "macos")]
+        tiny_playback::PresentedFrame::CoreVideo(frame) => {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            // Pool addresses and timestamps can both repeat after a seek.
+            static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+            Ok(VisibleFrame::Surface {
+                id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+                buffer: frame.into_pixel_buffer(),
+            })
+        }
         #[cfg(target_os = "linux")]
-        tiny_playback::PresentedFrame::DmaBuf(frame) => dmabuf::image(frame),
+        tiny_playback::PresentedFrame::DmaBuf(frame) => {
+            dmabuf::image(frame).map(VisibleFrame::Image)
+        }
         #[cfg(target_os = "windows")]
-        tiny_playback::PresentedFrame::Win32(frame) => win32::image(frame),
+        tiny_playback::PresentedFrame::Win32(frame) => win32::image(frame).map(VisibleFrame::Image),
     }
 }
 

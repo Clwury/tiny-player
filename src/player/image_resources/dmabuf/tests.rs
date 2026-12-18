@@ -227,7 +227,12 @@ fn native_video_window() {
                             height: 192,
                         };
                         if let Some(frame) = presenter.render_frame(size, destination).unwrap() {
-                            view.frame = Some(super::super::presented_image(frame).unwrap());
+                            view.frame = Some(
+                                super::super::presented_image(frame)
+                                    .unwrap()
+                                    .into_image()
+                                    .unwrap(),
+                            );
                             frames += 1;
                             cx.notify();
                         }
@@ -381,7 +386,10 @@ fn dma_buf_hdr10_matches_cpu_output_and_preserves_overlay() {
             },
         );
         assert!(hdr10, "HDR10 fixture must reach the decoder as BT.2020 PQ");
-        let image = super::super::presented_image(frame).unwrap();
+        let image = super::super::presented_image(frame)
+            .unwrap()
+            .into_image()
+            .unwrap();
         assert_eq!(image.is_external(), external);
         window
             .update(&mut cx, |view, _, cx| {

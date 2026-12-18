@@ -1,6 +1,5 @@
 use std::{
     os::raw::c_int,
-    slice,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -8,27 +7,34 @@ use std::{
 };
 
 use ffmpeg_sys_next as ffi;
+#[cfg(not(target_os = "macos"))]
+use std::slice;
 
+use super::{Decoder, VideoScaler, ffmpeg_dovi_metadata_from_frame};
+#[cfg(not(target_os = "macos"))]
+use super::{is_vulkan_frame, vulkan_frame_planes, vulkan_sw_format};
+#[cfg(not(target_os = "macos"))]
+use crate::render_host::{
+    DmaBufVideoFrame, FrameDynamicMetadata, RawVideoChromaSite, RawVideoFrame, RawVideoPlane,
+    RawVideoPlanes, RawVideoRange, VulkanDecodeDevice, VulkanFrameSource, VulkanVideoFrame,
+};
 use crate::{
     dovi::DoviFrameMetadata,
     ffmpeg_dovi::FfmpegDoviMetadata,
     render_host::{
-        DecodedFrame, DmaBufVideoFrame, FfmpegFrameRef, FrameBufferPool, FrameColor,
-        FrameDynamicMetadata, FramePixels, RawVideoChromaSite, RawVideoFormat, RawVideoFrame,
-        RawVideoPlane, RawVideoPlanes, RawVideoRange, RenderSize, VulkanDecodeDevice,
-        VulkanFrameSource, VulkanVideoFrame,
+        DecodedFrame, FfmpegFrameRef, FrameBufferPool, FrameColor, FramePixels, RawVideoFormat,
+        RenderSize,
     },
-};
-
-use super::{
-    Decoder, VideoScaler, ffmpeg_dovi_metadata_from_frame, is_vulkan_frame, vulkan_frame_planes,
-    vulkan_sw_format,
 };
 
 #[derive(Clone)]
 pub(super) struct VideoFrameConvertContext {
     size: Option<RenderSize>,
+    #[cfg(target_os = "macos")]
+    copyback: bool,
+    #[cfg(not(target_os = "macos"))]
     vulkan_device: Option<Arc<VulkanDecodeDevice>>,
+    #[cfg(not(target_os = "macos"))]
     vulkan_frame_source: VulkanFrameSource,
     mapped_surface_counter: Option<Arc<AtomicUsize>>,
 }
@@ -37,8 +43,13 @@ impl VideoFrameConvertContext {
     pub(super) fn from_decoder(decoder: &Decoder) -> Self {
         Self {
             size: decoder.size().ok(),
+            #[cfg(target_os = "macos")]
+            copyback: decoder.hardware_decode_backend()
+                == Some(crate::HardwareDecodeBackend::VideoToolboxCopy),
+            #[cfg(not(target_os = "macos"))]
             vulkan_device: decoder.vulkan_device(),
             mapped_surface_counter: decoder.mapped_surface_counter(),
+            #[cfg(not(target_os = "macos"))]
             vulkan_frame_source: if decoder.hardware_decode_backend()
                 == Some(crate::HardwareDecodeBackend::VaapiVulkan)
             {
@@ -53,7 +64,11 @@ impl VideoFrameConvertContext {
     pub(super) fn new_for_test(size: RenderSize) -> Self {
         Self {
             size: Some(size),
+            #[cfg(target_os = "macos")]
+            copyback: false,
+            #[cfg(not(target_os = "macos"))]
             vulkan_device: None,
+            #[cfg(not(target_os = "macos"))]
             vulkan_frame_source: VulkanFrameSource::DecoderPool,
             mapped_surface_counter: None,
         }
@@ -63,6 +78,7 @@ impl VideoFrameConvertContext {
         self.size
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub(super) fn vulkan_device(&self) -> Option<Arc<VulkanDecodeDevice>> {
         self.vulkan_device.clone()
     }
@@ -109,6 +125,40 @@ impl VideoFrameConverter {
         let key_frame = unsafe { (*frame).flags & ffi::AV_FRAME_FLAG_KEY != 0 };
         self.converted_frame_count = self.converted_frame_count.saturating_add(1);
         let frame_count = self.converted_frame_count;
+        #[cfg(target_os = "macos")]
+        {
+            let ffmpeg_dovi = ffmpeg_dovi_metadata_from_frame(frame);
+            let color = frame_color(frame, dovi_metadata.as_ref(), ffmpeg_dovi.as_ref());
+            let source = unsafe { &*frame };
+            if color != FrameColor::Sdr
+                || matches!(
+                    source.color_trc,
+                    ffi::AVColorTransferCharacteristic::AVCOL_TRC_SMPTE2084
+                        | ffi::AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67
+                )
+            {
+                return Err(
+                    "macOS 暂仅支持 SDR 视频，无法显示 HDR 或 Dolby Vision，请选择 SDR 片源".into(),
+                );
+            }
+            if frame_count == 1 {
+                tracing::debug!(?size, matrix = ?source.colorspace, range = ?source.color_range,
+                    sdr_matrix = sdr_matrix(source), "selected SDR color conversion");
+            }
+            if source.format == ffi::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX as c_int {
+                return Ok(DecodedFrame {
+                    size,
+                    pts: None,
+                    key_frame,
+                    pixels: FramePixels::VideoToolbox {
+                        frame: FfmpegFrameRef::new_ref(frame)
+                            .map_err(|e| format!("VideoToolbox 引用帧失败：{e}"))?,
+                        copyback: context.copyback,
+                    },
+                });
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
         if unsafe { (*frame).format } == ffi::AVPixelFormat::AV_PIX_FMT_DRM_PRIME as i32 {
             let format = vulkan_sw_format(frame)
                 .and_then(ffmpeg_raw_video_format)
@@ -151,6 +201,7 @@ impl VideoFrameConverter {
                 }),
             });
         }
+        #[cfg(not(target_os = "macos"))]
         if is_vulkan_frame(frame) {
             let sw_format = vulkan_sw_format(frame)
                 .and_then(ffmpeg_raw_video_format)
@@ -181,6 +232,7 @@ impl VideoFrameConverter {
                 pixels: FramePixels::VulkanVideo(vulkan),
             });
         }
+        #[cfg(not(target_os = "macos"))]
         if let Some(raw) =
             raw_video_frame_from_av_frame(frame, size, dovi_metadata, &self.buffer_pool)?
         {
@@ -220,6 +272,7 @@ impl VideoFrameConverter {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn log_video_frame_color_metadata(
     frame_count: u64,
     path: &'static str,
@@ -252,6 +305,7 @@ fn log_video_frame_color_metadata(
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn vulkan_video_frame_from_av_frame_with_device(
     frame: *mut ffi::AVFrame,
     device: Option<Arc<VulkanDecodeDevice>>,
@@ -304,6 +358,7 @@ pub(super) fn vulkan_video_frame_from_av_frame_with_device(
     })
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn raw_video_frame_from_av_frame(
     frame: *mut ffi::AVFrame,
     size: RenderSize,
@@ -352,6 +407,7 @@ pub(super) fn ffmpeg_raw_video_format(format: c_int) -> Option<RawVideoFormat> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn copy_raw_video_planes(
     frame: *mut ffi::AVFrame,
     format: RawVideoFormat,
@@ -426,6 +482,7 @@ pub(super) fn frame_color(
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn dynamic_metadata(
     dolby_vision: Option<DoviFrameMetadata>,
     ffmpeg_dovi: Option<FfmpegDoviMetadata>,
@@ -439,6 +496,7 @@ fn dynamic_metadata(
     })
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn frame_range(frame: *mut ffi::AVFrame) -> RawVideoRange {
     match unsafe { (*frame).color_range } {
         ffi::AVColorRange::AVCOL_RANGE_MPEG => RawVideoRange::Limited,
@@ -447,6 +505,7 @@ pub(super) fn frame_range(frame: *mut ffi::AVFrame) -> RawVideoRange {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn frame_chroma_site(frame: *mut ffi::AVFrame) -> RawVideoChromaSite {
     match unsafe { (*frame).chroma_location } {
         ffi::AVChromaLocation::AVCHROMA_LOC_LEFT => RawVideoChromaSite::Left,
@@ -475,4 +534,53 @@ pub(super) fn video_frame_len(size: RenderSize) -> std::result::Result<usize, St
         .and_then(|pixels| pixels.checked_mul(4))
         .ok_or_else(|| "视频帧过大".to_string())?;
     usize::try_from(pixels).map_err(|_| "视频帧过大".to_string())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn sdr_matrix(source: &ffi::AVFrame) -> c_int {
+    use ffi::AVColorSpace::*;
+    match source.colorspace {
+        AVCOL_SPC_BT709 => ffi::SWS_CS_ITU709,
+        AVCOL_SPC_FCC => ffi::SWS_CS_FCC,
+        AVCOL_SPC_SMPTE240M => ffi::SWS_CS_SMPTE240M,
+        AVCOL_SPC_BT470BG | AVCOL_SPC_SMPTE170M => ffi::SWS_CS_ITU601,
+        AVCOL_SPC_BT2020_CL | AVCOL_SPC_BT2020_NCL => ffi::SWS_CS_BT2020,
+        _ if source.height > 576 || source.width > 1024 => ffi::SWS_CS_ITU709,
+        _ => ffi::SWS_CS_ITU601,
+    }
+}
+
+/// Explicit copyback and the default headless destination only.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub(crate) struct VideoToolboxDownload {
+    scaler: Option<VideoScaler>,
+    pool: FrameBufferPool,
+}
+
+#[cfg(target_os = "macos")]
+impl VideoToolboxDownload {
+    pub(crate) fn bgra(
+        &mut self,
+        frame: &FfmpegFrameRef,
+        copyback_bytes: &mut Option<u64>,
+    ) -> Result<crate::BgraImage, String> {
+        let (mut cpu, format) =
+            super::hw::transfer::download(frame.as_ptr(), "VideoToolbox", |dst, src| unsafe {
+                ffi::av_hwframe_transfer_data(dst, src, 0)
+            })?;
+        let ptr = cpu.as_mut_ptr();
+        // transfer::download validated the original software format and the
+        // returned pixel format. Count the payload even if scaling later fails.
+        let bytes =
+            unsafe { ffi::av_image_get_buffer_size(format, (*ptr).width, (*ptr).height, 1) };
+        *copyback_bytes = Some(bytes.max(0) as u64);
+        let size = frame_size(ptr).ok_or("VideoToolbox 回传帧尺寸无效")?;
+        let scaler = match &mut self.scaler {
+            Some(scaler) => scaler,
+            None => self.scaler.insert(VideoScaler::new_for_frame(ptr, size)?),
+        };
+        let pixels = scaler.convert(ptr, &self.pool)?;
+        crate::BgraImage::new(pixels.into_vec(), size.width, size.height).map_err(|e| e.to_string())
+    }
 }

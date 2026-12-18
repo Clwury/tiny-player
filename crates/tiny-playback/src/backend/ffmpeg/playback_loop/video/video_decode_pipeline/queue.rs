@@ -56,7 +56,8 @@ impl VideoDecodePipeline {
                 .auto_decode_plan
                 .as_ref()
                 .is_some_and(|plan| plan.has_next())
-            && (error.contains("Vulkan")
+            && (error.contains("VideoToolbox")
+                || error.contains("Vulkan")
                 || error.contains("VA-API")
                 || error.contains("libplacebo")
                 || error.contains("硬件像素格式")

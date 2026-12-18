@@ -106,7 +106,7 @@ fn profile_fullscreen_video_page() {
                                     page.presentation.frame.redraws.frames));
                             }
                             let redraws = &page.presentation.frame.redraws;
-                            let size = page.presentation.frame.current.as_ref().map(|image| image.size(0));
+                            let size = page.presentation.frame.current.as_ref().map(|VisibleFrame::Image(image)| image.size(0));
                             let target = page.presentation.frame.viewport_bounds
                                 .zip(page.presentation.frame.source_size)
                                 .and_then(|(bounds, source)| render_output_size(window, bounds, source));

@@ -43,6 +43,10 @@ pub(in crate::backend::ffmpeg) fn input_format_options(
     if should_cache_http_url(url) {
         let network_timeout_micros = HTTP_CACHE_NETWORK_READ_TIMEOUT.as_micros().to_string();
         for (name, value) in [
+            // Keep the native short forward read bounded even when macOS
+            // reports a much larger TCP receive buffer to FFmpeg.
+            #[cfg(target_os = "macos")]
+            ("short_seek_size", "32768"),
             ("reconnect", "1"),
             ("reconnect_delay_max", "7"),
             ("timeout", network_timeout_micros.as_str()),

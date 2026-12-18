@@ -216,6 +216,9 @@ pub fn device_profile() -> DeviceProfileConfig {
             }],
             direct_play_profiles: vec![DirectPlayProfile {
                 container: "mov,mp4,mkv,webm",
+                #[cfg(target_os = "macos")]
+                video_codec: "h264,hevc,hev1,mpeg4,vp9",
+                #[cfg(not(target_os = "macos"))]
                 video_codec: "h264,hevc,dvhe,dvh1,h264,hevc,hev1,mpeg4,vp9",
                 r#type: "Video",
                 audio_codec: "aac,mp3,wav,ac3,eac3,flac,truehd,dts,dca,opus",
@@ -377,7 +380,7 @@ mod tests {
                     "DirectPlayProfiles": [
                         {
                             "Container": "mov,mp4,mkv,webm",
-                            "VideoCodec": "h264,hevc,dvhe,dvh1,h264,hevc,hev1,mpeg4,vp9",
+                            "VideoCodec": if cfg!(target_os = "macos") { "h264,hevc,hev1,mpeg4,vp9" } else { "h264,hevc,dvhe,dvh1,h264,hevc,hev1,mpeg4,vp9" },
                             "Type": "Video",
                             "AudioCodec": "aac,mp3,wav,ac3,eac3,flac,truehd,dts,dca,opus"
                         }

@@ -164,7 +164,9 @@ impl Decoder {
             .negotiation_failed
             .load(Ordering::Acquire)
             .then(|| {
-                let backend = if selection.pixel_format == ffi::AVPixelFormat::AV_PIX_FMT_VAAPI {
+                let backend = if selection.pixel_format == ffi::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX {
+                    "VideoToolbox"
+                } else if selection.pixel_format == ffi::AVPixelFormat::AV_PIX_FMT_VAAPI {
                     "VA-API"
                 } else {
                     "Vulkan"
@@ -177,6 +179,13 @@ impl Decoder {
         &self,
         frame: *const ffi::AVFrame,
     ) -> std::result::Result<(), String> {
+        #[cfg(target_os = "macos")]
+        if unsafe {
+            (*frame).format == ffi::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX as c_int
+                && ((*frame).hw_frames_ctx.is_null() || (*frame).data[3].is_null())
+        } {
+            return Err("VideoToolbox 硬件帧缺少像素缓冲或帧上下文".into());
+        }
         if let Some(selection) = self.hw_format_selection.as_ref()
             && !selection.allow_software_fallback
             && unsafe { (*frame).format } != selection.pixel_format as c_int
@@ -195,6 +204,9 @@ impl Decoder {
             if self.hardware_decode_mode.allows_fallback() && result != ffi::AVERROR_INVALIDDATA {
                 self.hardware_decode_backend()
                     .map(|backend| match backend {
+                        #[cfg(target_os = "macos")]
+                        HardwareDecodeBackend::VideoToolbox
+                        | HardwareDecodeBackend::VideoToolboxCopy => "VideoToolbox 硬解后端：",
                         HardwareDecodeBackend::Vulkan => "Vulkan 硬解后端：",
                         HardwareDecodeBackend::Vaapi | HardwareDecodeBackend::VaapiVulkan => {
                             "VA-API 硬解后端："
@@ -240,6 +252,10 @@ impl Decoder {
             let frame_result = self
                 .validate_video_frame_format(frame.as_mut_ptr())
                 .and_then(|()| {
+                    #[cfg(target_os = "macos")]
+                    if let Some(hw) = &self.video_hw {
+                        hw.track_videotoolbox_frame(frame.as_mut_ptr())?;
+                    }
                     if unsafe { (*frame.as_mut_ptr()).format }
                         == ffi::AVPixelFormat::AV_PIX_FMT_VAAPI as c_int
                     {

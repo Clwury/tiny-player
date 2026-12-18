@@ -216,7 +216,12 @@ fn context_menu_opens_a_scrollable_modal_and_dismissal_releases_previews(cx: &mu
             let theme = theme::get(cx);
             let scale = window.scale_factor();
             // TestWindow uses system decorations on Linux.
-            let inset = if cfg!(any(target_os = "windows", target_os = "linux")) || fullscreen {
+            let inset = if cfg!(any(
+                target_os = "windows",
+                target_os = "linux",
+                target_os = "macos"
+            )) || fullscreen
+            {
                 0.0
             } else {
                 1.0
@@ -233,7 +238,12 @@ fn context_menu_opens_a_scrollable_modal_and_dismissal_releases_previews(cx: &mu
                 .filter(|quad| quad.bounds == bounds && quad.background == theme.overlay.into())
                 .collect::<Vec<_>>();
             assert!(!backdrop.is_empty());
-            let radius = if cfg!(any(target_os = "windows", target_os = "linux")) || fullscreen {
+            let radius = if cfg!(any(
+                target_os = "windows",
+                target_os = "linux",
+                target_os = "macos"
+            )) || fullscreen
+            {
                 0.0
             } else {
                 (f32::from(theme.radius_lg) - 1.0).max(0.0) * scale

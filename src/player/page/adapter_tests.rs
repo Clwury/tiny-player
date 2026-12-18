@@ -139,8 +139,9 @@ fn render_failure_clears_frame_closes_reporting_and_cancels_queue_before_release
                 point(px(0.0), px(0.0)),
                 size(px(640.0), px(360.0)),
             ));
-            page.presentation.frame.current =
-                Some(render_image(BgraImage::new(vec![0; 8], 2, 1).unwrap()));
+            page.presentation.frame.current = Some(VisibleFrame::Image(render_image(
+                BgraImage::new(vec![0; 8], 2, 1).unwrap(),
+            )));
             page.session
                 .queue
                 .begin(crate::player::queue::QueueAction::Next, false, false, false)

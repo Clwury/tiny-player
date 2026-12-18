@@ -13,7 +13,7 @@ impl Render for PlaybackPage {
         self.presentation
             .frame
             .redraws
-            .record(current_frame.as_deref());
+            .record(current_frame.as_ref());
         let current_video_frame = current_frame
             .clone()
             .zip(self.presentation.frame.source_size)

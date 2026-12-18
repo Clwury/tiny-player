@@ -1,8 +1,5 @@
 use std::{
-    collections::{HashSet, VecDeque},
-    ffi::CStr,
-    os::raw::c_int,
-    slice,
+    collections::VecDeque,
     sync::{
         Arc, Condvar, Mutex,
         mpsc::{self, Receiver},
@@ -12,24 +9,39 @@ use std::{
 };
 
 use crate::BgraImage;
-use anyhow::{Context, Result, anyhow};
-use ffmpeg_sys_next as ffi;
+use anyhow::{Result, anyhow};
 
+#[cfg(not(target_os = "macos"))]
+use anyhow::Context;
+#[cfg(not(target_os = "macos"))]
+use ffmpeg_sys_next as ffi;
+#[cfg(not(target_os = "macos"))]
+use std::{collections::HashSet, ffi::CStr, os::raw::c_int, slice};
+
+use super::render_host::{
+    DecodedFrame, FramePixels, FramePts, PlaybackSessionId, RenderBackpressure, RenderSize,
+    VideoOutputQueue, VideoOutputQueueSnapshot, VulkanDecodeDevice, VulkanPrewarmTicket,
+};
+#[cfg(not(target_os = "macos"))]
 use super::{
     libplacebo::{
         LibplaceboToneMapper,
         timing::{self, RenderStats, RenderTiming, Stage},
     },
     render_host::{
-        DecodedFrame, FramePixels, FramePts, PlaybackSessionId, PooledBytes, RawVideoFormat,
-        RawVideoFrame, RawVideoPlane, RawVideoPlanes, RenderBackpressure, RenderSize,
-        VideoOutputQueue, VideoOutputQueueSnapshot, VulkanDecodeDevice, VulkanPrewarmTicket,
-        VulkanVideoFrame,
+        PooledBytes, RawVideoFormat, RawVideoFrame, RawVideoPlane, RawVideoPlanes, VulkanVideoFrame,
     },
 };
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::CoreVideoFrame;
+
 mod completion;
-use completion::{Completion, Submission};
+use completion::Completion;
+#[cfg(not(target_os = "macos"))]
+use completion::Submission;
 
 /// Video worker totals for this presenter, excluding UI and subtitle textures.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,6 +54,16 @@ pub struct VideoOutputStats {
     pub win32_frames: u64,
     #[cfg(target_os = "windows")]
     pub win32_imports: u64,
+    #[cfg(target_os = "macos")]
+    pub core_video_frames: u64,
+    /// Explicit AVFrame downloads only. Software BGRA output is independent.
+    #[cfg(target_os = "macos")]
+    pub copyback_frames: u64,
+    /// Downloaded YUV payload, excluding row padding.
+    #[cfg(target_os = "macos")]
+    pub copyback_bytes: u64,
+    #[cfg(target_os = "macos")]
+    pub last_transfer_error: Option<i32>,
     pub bgra_frames: u64,
     pub bgra_bytes: u64,
 }
@@ -51,6 +73,8 @@ impl VideoOutputStats {
         self.last_input = Some(input);
         self.last_output = Some(frame.output_name());
         match frame {
+            #[cfg(target_os = "macos")]
+            PresentedFrame::CoreVideo(_) => self.core_video_frames += 1,
             PresentedFrame::Bgra(image) => {
                 self.bgra_frames += 1;
                 self.bgra_bytes += image.bytes().len() as u64;
@@ -114,6 +138,10 @@ impl VideoOutput {
 /// Choose a presentation backend. The default uses owned BGRA images.
 #[derive(Clone, Default)]
 pub struct VideoDestination {
+    #[cfg(target_os = "macos")]
+    core_video: bool,
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fail_transfer: bool,
     #[cfg(target_os = "linux")]
     output: Option<Arc<dyn crate::DmaBufOutput>>,
     #[cfg(target_os = "linux")]
@@ -155,10 +183,24 @@ impl VideoDestination {
     }
 }
 
+#[cfg(target_os = "macos")]
+impl VideoDestination {
+    /// Use a Metal-compatible CoreVideo surface for VideoToolbox frames.
+    pub fn core_video() -> Self {
+        Self {
+            core_video: true,
+            #[cfg(test)]
+            fail_transfer: false,
+        }
+    }
+}
+
 /// A CPU image or a reference to a reusable GPU texture.
 #[derive(Debug)]
 pub enum PresentedFrame {
     Bgra(BgraImage),
+    #[cfg(target_os = "macos")]
+    CoreVideo(CoreVideoFrame),
     #[cfg(target_os = "linux")]
     DmaBuf(crate::DmaBufFrame),
     #[cfg(target_os = "windows")]
@@ -169,6 +211,8 @@ impl PresentedFrame {
     fn output_name(&self) -> &'static str {
         match self {
             Self::Bgra(_) => "CPU BGRA",
+            #[cfg(target_os = "macos")]
+            Self::CoreVideo(_) => "CoreVideo 420f",
             #[cfg(target_os = "linux")]
             Self::DmaBuf(_) => "DMA-BUF",
             #[cfg(target_os = "windows")]
@@ -225,6 +269,8 @@ impl VideoPresenter {
             .render_frame(size, VideoDestination::default())?
             .and_then(|frame| match frame {
                 PresentedFrame::Bgra(image) => Some(image),
+                #[cfg(target_os = "macos")]
+                PresentedFrame::CoreVideo(_) => None,
                 #[cfg(target_os = "linux")]
                 PresentedFrame::DmaBuf(_) => None,
                 #[cfg(target_os = "windows")]
@@ -232,8 +278,7 @@ impl VideoPresenter {
             }))
     }
 
-    /// Request external presentation on Linux or Windows. Unsupported outputs automatically
-    /// return BGRA, including the first frame if import fails while paused.
+    /// Request platform-native presentation. Software output may still return BGRA.
     pub fn render_frame(
         &mut self,
         size: RenderSize,
@@ -242,8 +287,6 @@ impl VideoPresenter {
         self.sync_vo_queue_session();
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         let epoch = destination.output.as_ref().map(|output| output.epoch());
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-        let _ = destination;
         let mut ready_frame = self.take_ready_frame()?;
 
         // Give the consumer a chance to replace its previous scene lease
@@ -282,7 +325,6 @@ impl VideoPresenter {
                     generation: self.latest_generation,
                     frame,
                     output_size: size,
-                    #[cfg(any(target_os = "linux", target_os = "windows"))]
                     destination,
                 })
             });
@@ -334,7 +376,14 @@ impl VideoPresenter {
                         self.last_seen_session_id,
                         self.last_seen_presentation_generation,
                     ),
-                    format!("Vulkan 视频渲染失败：{error:#}"),
+                    format!(
+                        "{} 视频渲染失败：{error:#}",
+                        if cfg!(target_os = "macos") {
+                            "VideoToolbox"
+                        } else {
+                            "Vulkan"
+                        }
+                    ),
                 ) =>
             {
                 Ok(None)
@@ -414,7 +463,6 @@ struct VideoRenderRequest {
     generation: u64,
     frame: DecodedFrame,
     output_size: RenderSize,
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
     destination: VideoDestination,
 }
 
@@ -448,12 +496,14 @@ enum VideoRenderWork {
     },
 }
 
+#[cfg(not(target_os = "macos"))]
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 struct VulkanDirectFallbackKey {
     device: usize,
     format: RawVideoFormat,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl VulkanDirectFallbackKey {
     fn new(frame: &VulkanVideoFrame) -> Self {
         Self {
@@ -475,10 +525,11 @@ impl VideoRenderWorker {
         let handle = thread::Builder::new()
             .name("tiny-video-render".to_string())
             .spawn(move || {
-                let mut tone_mapper = None;
-                let mut vulkan_direct_fallback = HashSet::new();
-                let mut stats = RenderStats::default();
-                let mut frame_number = 0_u64;
+                #[cfg(not(target_os = "macos"))]
+                let (mut tone_mapper, mut vulkan_direct_fallback, mut stats, mut frame_number) =
+                    (None, HashSet::new(), RenderStats::default(), 0_u64);
+                #[cfg(target_os = "macos")]
+                let mut renderer = macos::Renderer::default();
                 #[cfg(target_os = "linux")]
                 let mut pending = VecDeque::<Completion>::new();
                 loop {
@@ -493,13 +544,18 @@ impl VideoRenderWorker {
                     };
                     let completed = match work {
                         VideoRenderWork::Render(request) => {
-                            frame_number = frame_number.wrapping_add(1);
-                            let completed = Completion::render(
-                                request,
-                                frame_number,
-                                &mut tone_mapper,
-                                &mut vulkan_direct_fallback,
-                            );
+                            #[cfg(target_os = "macos")]
+                            let completed = Completion::render(request, &mut renderer);
+                            #[cfg(not(target_os = "macos"))]
+                            let completed = {
+                                frame_number = frame_number.wrapping_add(1);
+                                Completion::render(
+                                    request,
+                                    frame_number,
+                                    &mut tone_mapper,
+                                    &mut vulkan_direct_fallback,
+                                )
+                            };
                             #[cfg(target_os = "linux")]
                             let completed = {
                                 let mut completed = completed;
@@ -550,6 +606,12 @@ impl VideoRenderWorker {
                         }
                         VideoRenderWork::Prewarm { ticket, device } => {
                             let started = Instant::now();
+                            #[cfg(target_os = "macos")]
+                            let result: Result<(), String> = {
+                                drop(device);
+                                Err("macOS 不支持 Vulkan 预热".into())
+                            };
+                            #[cfg(not(target_os = "macos"))]
                             let result = prewarm_vulkan_tone_mapper(&mut tone_mapper, device)
                                 .map_err(|error| error.to_string());
                             if let Err(error) = &result {
@@ -572,10 +634,17 @@ impl VideoRenderWorker {
                             continue;
                         }
                     };
-                    if !completed.publish(&worker_state, &result_tx, &vo_queue, &mut stats) {
+                    if !completed.publish(
+                        &worker_state,
+                        &result_tx,
+                        &vo_queue,
+                        #[cfg(not(target_os = "macos"))]
+                        &mut stats,
+                    ) {
                         break;
                     }
                 }
+                #[cfg(not(target_os = "macos"))]
                 stats.flush();
             })
             .expect("failed to spawn video render worker");
@@ -823,10 +892,13 @@ impl VideoRenderState {
         &self,
         render_duration: Duration,
         pts: Option<FramePts>,
-        input: &'static str,
+        #[cfg(not(target_os = "macos"))] input: &'static str,
+        #[cfg(target_os = "macos")] input: impl Into<macos::RenderInput>,
         frame: Option<&PresentedFrame>,
     ) {
         let mut slot = self.slot.lock().expect("video render worker poisoned");
+        #[cfg(target_os = "macos")]
+        let input = input.into().record(&mut slot.output);
         if let Some(frame) = frame {
             slot.output.record(input, frame);
         }
@@ -895,6 +967,7 @@ impl VideoRenderState {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn prewarm_vulkan_tone_mapper(
     tone_mapper: &mut Option<LibplaceboToneMapper>,
     device: Arc<VulkanDecodeDevice>,
@@ -908,6 +981,7 @@ fn prewarm_vulkan_tone_mapper(
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn render_video_frame(
     tone_mapper: &mut Option<LibplaceboToneMapper>,
     vulkan_direct_fallback: &mut HashSet<VulkanDirectFallbackKey>,
@@ -961,6 +1035,7 @@ fn render_video_frame(
         .map(|image| Submission::ready(PresentedFrame::Bgra(image)))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn render_bgra_frame(
     tone_mapper: &mut Option<LibplaceboToneMapper>,
     vulkan_direct_fallback: &mut HashSet<VulkanDirectFallbackKey>,
@@ -1028,6 +1103,7 @@ fn render_bgra_frame(
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn render_vulkan_video_frame(
     tone_mapper: &mut Option<LibplaceboToneMapper>,
     vulkan_direct_fallback: &mut HashSet<VulkanDirectFallbackKey>,
@@ -1083,6 +1159,7 @@ fn render_vulkan_video_frame(
         })
 }
 
+#[cfg(not(target_os = "macos"))]
 fn render_vulkan_download_fallback(
     tone_mapper: &mut Option<LibplaceboToneMapper>,
     vulkan: &VulkanVideoFrame,
@@ -1102,6 +1179,7 @@ fn render_vulkan_download_fallback(
     BgraImage::new(pixels, output_size.width, output_size.height)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn download_vulkan_frame_to_raw(
     vulkan: &VulkanVideoFrame,
     size: RenderSize,
@@ -1134,6 +1212,7 @@ fn download_vulkan_frame_to_raw(
     })
 }
 
+#[cfg(not(target_os = "macos"))]
 fn copy_raw_video_planes(
     frame: *const ffi::AVFrame,
     format: RawVideoFormat,
@@ -1176,10 +1255,12 @@ fn copy_raw_video_planes(
     Ok(planes)
 }
 
+#[cfg(not(target_os = "macos"))]
 struct SoftwareFrame {
     ptr: *mut ffi::AVFrame,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl SoftwareFrame {
     fn new() -> Result<Self> {
         let ptr = unsafe { ffi::av_frame_alloc() };
@@ -1198,6 +1279,7 @@ impl SoftwareFrame {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 impl Drop for SoftwareFrame {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
@@ -1206,6 +1288,7 @@ impl Drop for SoftwareFrame {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn ffmpeg_error(result: c_int) -> String {
     let mut buffer = [0; 128];
     let status = unsafe { ffi::av_strerror(result, buffer.as_mut_ptr(), buffer.len()) };
@@ -1277,15 +1360,20 @@ mod tests {
             width: 1,
             height: 1,
         };
-        let image = match render_video_frame(
+        #[cfg(target_os = "macos")]
+        let output = macos::Renderer::default().render(request).1.unwrap();
+        #[cfg(not(target_os = "macos"))]
+        let output = render_video_frame(
             &mut None,
             &mut HashSet::new(),
             request,
             &mut RenderTiming::default(),
         )
         .unwrap()
-        .frame
-        {
+        .frame;
+        let image = match output {
+            #[cfg(target_os = "macos")]
+            PresentedFrame::CoreVideo(_) => panic!("unexpected CoreVideo output"),
             PresentedFrame::Bgra(image) => image,
             #[cfg(target_os = "linux")]
             PresentedFrame::DmaBuf(_) => panic!("unexpected GPU output"),
@@ -1306,7 +1394,6 @@ mod tests {
 
     fn test_render_request(generation: u64) -> VideoRenderRequest {
         VideoRenderRequest {
-            #[cfg(any(target_os = "linux", target_os = "windows"))]
             destination: VideoDestination::default(),
             generation,
             frame: DecodedFrame {
@@ -1468,7 +1555,11 @@ mod tests {
             presenter.render_worker.results = rx;
             tx.send(VideoRenderResult {
                 generation: presenter.latest_generation,
-                frame: Err("VA-API/Vulkan import failed".into()),
+                frame: Err(if cfg!(target_os = "macos") {
+                    "VideoToolbox 420f import failed".into()
+                } else {
+                    "VA-API/Vulkan import failed".into()
+                }),
                 pts: None,
             })
             .unwrap();

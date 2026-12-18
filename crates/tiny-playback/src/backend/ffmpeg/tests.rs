@@ -19,6 +19,10 @@ mod timeline;
 #[cfg(target_os = "linux")]
 #[path = "tests/vaapi.rs"]
 mod vaapi;
+#[cfg(target_os = "macos")]
+#[path = "tests/videotoolbox.rs"]
+mod videotoolbox;
+#[cfg(not(target_os = "macos"))]
 #[path = "tests/vulkan.rs"]
 mod vulkan;
 

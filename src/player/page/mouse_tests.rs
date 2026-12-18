@@ -176,12 +176,12 @@ fn surface_drag_press_reaches_windows_but_menu_dismissal_does_not(cx: &mut TestA
     for origin in [video, file.origin + point(px(12.0), px(10.0))] {
         let result = dispatch_mouse_press(cx, origin, MouseButton::Left, 1);
         // Windows enters its native move loop only if the press is unhandled.
-        // Linux Server decorations leave moving the window to the WM.
+        // Native decorations leave moving the window to the window manager.
         assert_eq!(result.propagate, cfg!(target_os = "windows"));
         page.read_with(cx, |page, _| {
             assert_eq!(
                 page.presentation.window_drag,
-                if cfg!(target_os = "linux") {
+                if cfg!(any(target_os = "linux", target_os = "macos")) {
                     WindowDragState::Idle
                 } else {
                     WindowDragState::Pending
@@ -593,7 +593,7 @@ fn window_drag_origin_resets_on_release_or_a_new_control_press(cx: &mut TestAppC
         .unwrap()
         .center();
     let video = point(px(1060.0), px(400.0));
-    let after_surface_press = if cfg!(target_os = "linux") {
+    let after_surface_press = if cfg!(any(target_os = "linux", target_os = "macos")) {
         WindowDragState::Idle
     } else {
         WindowDragState::Pending

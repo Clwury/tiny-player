@@ -234,13 +234,21 @@ mod tests {
                         let theme = theme::get(cx);
                         let scale = window.scale_factor();
                         // GPUI's TestWindow reports Server decorations.
-                        let inset = if cfg!(any(target_os = "windows", target_os = "linux")) {
+                        let inset = if cfg!(any(
+                            target_os = "windows",
+                            target_os = "linux",
+                            target_os = "macos"
+                        )) {
                             0.0
                         } else {
                             1.0
                         };
                         let radius = ScaledPixels(
-                            if cfg!(any(target_os = "windows", target_os = "linux")) {
+                            if cfg!(any(
+                                target_os = "windows",
+                                target_os = "linux",
+                                target_os = "macos"
+                            )) {
                                 0.0
                             } else {
                                 (f32::from(theme.radius_lg) - inset).max(0.0) * scale

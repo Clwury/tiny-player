@@ -8,6 +8,10 @@ pub enum HardwareDecodeBackend {
     Vaapi,
     /// VA-API decoding with DMA-BUF frames mapped directly to Vulkan.
     VaapiVulkan,
+    #[cfg(target_os = "macos")]
+    VideoToolbox,
+    #[cfg(target_os = "macos")]
+    VideoToolboxCopy,
 }
 
 /// Video decoder selection, applied when a playback input is opened.
@@ -19,7 +23,7 @@ pub enum HardwareDecodeMode {
     /// Try the platform and GPU's preferred GPU frame paths, then software decoding.
     #[default]
     Auto,
-    /// Development Auto policy, also allowing VA-API system-memory copyback on Linux.
+    /// Development Auto policy, allowing a system-memory copyback candidate.
     AutoWithCopyback,
     /// Require Vulkan hardware decoding and report failures without fallback.
     ForceVulkan,
@@ -27,11 +31,21 @@ pub enum HardwareDecodeMode {
     ForceVaapi,
     /// Require VA-API decoding and direct Vulkan mapping on Linux.
     ForceVaapiVulkan,
+    /// Require VideoToolbox and keep hardware frames for CoreVideo presentation.
+    #[serde(rename = "force_videotoolbox")]
+    ForceVideoToolbox,
+    /// Require VideoToolbox and download frames to CPU memory.
+    #[serde(rename = "force_videotoolbox_copy")]
+    ForceVideoToolboxCopy,
 }
 
 impl HardwareDecodeBackend {
     pub(crate) fn forced_mode(self) -> HardwareDecodeMode {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::VideoToolbox => HardwareDecodeMode::ForceVideoToolbox,
+            #[cfg(target_os = "macos")]
+            Self::VideoToolboxCopy => HardwareDecodeMode::ForceVideoToolboxCopy,
             Self::Vulkan => HardwareDecodeMode::ForceVulkan,
             Self::Vaapi => HardwareDecodeMode::ForceVaapi,
             Self::VaapiVulkan => HardwareDecodeMode::ForceVaapiVulkan,
@@ -58,12 +72,18 @@ impl HardwareDecodeMode {
             "vulkan" | "force" | "force-vulkan" | "vulkan-force" => Some(Self::ForceVulkan),
             "vaapi" | "force-vaapi" | "vaapi-force" | "vaapi-copy" => Some(Self::ForceVaapi),
             "vaapi-vulkan" | "force-vaapi-vulkan" | "vaapi-gpu" => Some(Self::ForceVaapiVulkan),
+            "videotoolbox" | "vt" => Some(Self::ForceVideoToolbox),
+            "videotoolbox-copy" | "vt-copy" => Some(Self::ForceVideoToolboxCopy),
             _ => None,
         }
     }
 
     pub(crate) fn should_try_hardware(self) -> bool {
         self != Self::Off
+    }
+
+    pub(crate) fn uses_videotoolbox(self) -> bool {
+        matches!(self, Self::ForceVideoToolbox | Self::ForceVideoToolboxCopy)
     }
 
     pub(crate) fn uses_vaapi(self) -> bool {
@@ -88,6 +108,11 @@ mod tests {
             (HardwareDecodeMode::Auto, "auto"),
             (HardwareDecodeMode::AutoWithCopyback, "auto_with_copyback"),
             (HardwareDecodeMode::Off, "off"),
+            (HardwareDecodeMode::ForceVideoToolbox, "force_videotoolbox"),
+            (
+                HardwareDecodeMode::ForceVideoToolboxCopy,
+                "force_videotoolbox_copy",
+            ),
             (HardwareDecodeMode::ForceVulkan, "force_vulkan"),
             (HardwareDecodeMode::ForceVaapi, "force_vaapi"),
             (HardwareDecodeMode::ForceVaapiVulkan, "force_vaapi_vulkan"),
@@ -127,6 +152,14 @@ mod tests {
             assert_eq!(
                 mode.resolve(Some("force-vulkan")),
                 HardwareDecodeMode::ForceVulkan
+            );
+            assert_eq!(
+                mode.resolve(Some("videotoolbox")),
+                HardwareDecodeMode::ForceVideoToolbox
+            );
+            assert_eq!(
+                mode.resolve(Some("videotoolbox-copy")),
+                HardwareDecodeMode::ForceVideoToolboxCopy
             );
             assert_eq!(mode.resolve(Some("vaapi")), HardwareDecodeMode::ForceVaapi);
             for value in ["vaapi-vulkan", "force-vaapi-vulkan", "vaapi-gpu"] {

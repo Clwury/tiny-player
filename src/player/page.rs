@@ -15,7 +15,9 @@ use crate::{
 
 #[cfg(test)]
 use super::image_resources::render_image;
-use super::image_resources::{SubtitleImages, defer_drop_frame, defer_drop_released_images};
+use super::image_resources::{
+    SubtitleImages, VisibleFrame, VisibleFrameId, defer_drop_frame, defer_drop_released_images,
+};
 use tiny_playback::{
     BackendCommand, BackendLoadRequest, BackendSubtitleBitmap, BackendSubtitleCue,
     PlaybackAudioInfo, PlaybackCacheState, PlaybackFileInfo, PlaybackSeekMode, PlaybackTrack,

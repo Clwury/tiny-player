@@ -1,4 +1,4 @@
-use std::mem;
+use std::{mem, sync::atomic::Ordering};
 
 use super::*;
 use crate::backend::ffmpeg::video::vulkan_video_frame_from_av_frame_with_device;

@@ -22,6 +22,8 @@ mod reporting;
 mod subtitle;
 mod util;
 mod video;
+#[cfg(target_os = "macos")]
+pub(crate) use video::{VideoToolboxDownload, sdr_matrix};
 mod worker;
 
 pub use backend::FfmpegBackend;
@@ -69,10 +71,9 @@ use dovi::{DoviPipeline, ffmpeg_dovi_metadata_from_frame, stream_has_dovi_config
 #[cfg(test)]
 use dovi::{dovi_packet_timeline_nsecs, has_annex_b_start_code};
 use format::{FormatContext, StreamInfo};
-use hw::{
-    HardwareDecodeMode, VideoHwDecodeContext, is_vulkan_frame, vulkan_frame_planes,
-    vulkan_sw_format,
-};
+use hw::{HardwareDecodeMode, VideoHwDecodeContext};
+#[cfg(not(target_os = "macos"))]
+use hw::{is_vulkan_frame, vulkan_frame_planes, vulkan_sw_format};
 use probe_profile::InputProbeProfile;
 use reporting::{BufferedReporter, PositionReporter};
 use subtitle::{DecodedSubtitleCue, decoded_subrip_packet_cue, load_external_subtitle_cues};

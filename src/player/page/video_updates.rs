@@ -11,7 +11,7 @@ const CONTROL_POLL_INTERVAL: Duration = Duration::from_millis(40);
 
 #[derive(Default)]
 pub(super) struct Redraws {
-    last: Option<gpui::ImageId>,
+    last: Option<VisibleFrameId>,
     draws: u64,
     frames: u64,
     baseline: Option<(Instant, u64, u64)>,
@@ -20,8 +20,8 @@ pub(super) struct Redraws {
 impl Redraws {
     // Count images actually included in a page render. A worker result can be
     // superseded before the next display refresh. This is not a scanout count.
-    pub(super) fn record(&mut self, frame: Option<&RenderImage>) {
-        let id = frame.map(|frame| frame.id);
+    pub(super) fn record(&mut self, frame: Option<&VisibleFrame>) {
+        let id = frame.map(VisibleFrame::id);
         self.frames += u64::from(id.is_some() && id != self.last);
         self.last = id;
         self.draws += 1;

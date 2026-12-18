@@ -172,10 +172,8 @@ impl PlaybackPipelineState {
             .convert_context
             .hardware_surface_pressure()
         {
-            // The VA-API mapping budget is a hard shared-surface constraint,
-            // including while filling the output window. Let the output gate
-            // resume with the available window instead of waiting for a normal
-            // rebuffer waterline that requires more VA surfaces than the pool.
+            // VA-API mappings and VideoToolbox buffers share this limit across
+            // all queues, including while filling the output window.
             return true;
         }
         let video_decode_snapshot = self.video_decode_pipeline.snapshot();

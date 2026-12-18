@@ -6,7 +6,7 @@
 | 所属包 | 模块与职责 |
 | --- | --- |
 | `tiny-player` | 窗口、主题、主页、设置、Emby、播放页面、剧集队列、会话上报和偏好持久化 |
-| `tiny-playback` | FFmpeg 解码、HTTP 与 demux 缓存、音频、时钟与调度、Vulkan、libplacebo 和视频呈现 |
+| `tiny-playback` | FFmpeg 解码、HTTP 与 demux 缓存、音频、时钟与调度、Vulkan/libplacebo 和 CoreVideo 输出 |
 
 应用的 `src/player.rs` 保留页面接口，并转导出常用引擎类型。
 `src/media/tracks.rs` 通过应用内扩展 trait 将 Emby 媒体流转换为引擎轨道；
@@ -24,7 +24,7 @@
 检查，外部集成测试和编译失败文档测试验证接口可用性与封装。
 
 引擎的普通、构建和测试依赖均不包含 GPUI，也不直接依赖 `image`。
-轨道标签使用 `String`，图像接口提供 CPU 像素或外部纹理租约，不依赖应用窗口、主题、
+轨道标签使用 `String`，图像接口提供 CPU 像素、CoreVideo 缓冲或外部纹理租约，不依赖应用窗口、主题、
 Emby 客户端或用户配置存储。
 线程、队列、背压、会话代次与帧生命周期保持原来的实现；应用的
 `ShutdownOrder` 仍先释放 presenter，再释放 backend。
@@ -35,8 +35,7 @@ Emby 客户端或用户配置存储。
 cargo run -p tiny-playback --locked --example headless -- /path/to/video.avi
 ```
 
-示例仅使用公开接口，在最多 30 秒内消费视频帧，不创建窗口。YUV/HDR 视频仍可能使用
-Vulkan/libplacebo；没有 GPU 的环境可使用 BGRA 等走软件转换路径的测试素材。
+示例仅使用公开接口，在最多 30 秒内消费视频帧，不创建窗口。Linux 和 Windows 的 YUV/HDR 视频仍可能使用 Vulkan/libplacebo。macOS 的默认目的地输出 BGRA，若选择 VideoToolbox 则需要显式回传。窗口使用 `VideoDestination::core_video()`。
 
 ## 输出再缓冲状态
 
@@ -81,6 +80,9 @@ Vulkan/libplacebo；没有 GPU 的环境可使用 BGRA 等走软件转换路径�
 | Linux NVIDIA | Vulkan → VA-API 映射 Vulkan → 软件解码 |
 | Linux 非 NVIDIA | VA-API 映射 Vulkan → Vulkan → 软件解码 |
 | Windows | Vulkan → 软件解码 |
+| macOS | VideoToolbox → 软件解码 |
+
+[macOS SDR 播放](gpui-video-macos.md)支持 `TINY_HWDEC=videotoolbox` 和 `videotoolbox-copy`。开发 Auto 在软件解码前增加 VideoToolbox 回传。软件解码直接使用 swscale 输出 BGRA。下文的 Vulkan 与 VA-API 说明适用于 Linux 或 Windows。
 
 开发设置的“自动”使用 `AutoWithCopyback`（配置值 `auto_with_copyback`），在 Linux
 软件解码候选之前保留 VA-API 回传内存。普通 Auto 不尝试回传内存。两种策略均随偏好保存，

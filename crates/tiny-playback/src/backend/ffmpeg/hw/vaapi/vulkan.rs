@@ -1,15 +1,12 @@
 use std::{
     ffi::{CStr, c_char},
     ptr,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, atomic::AtomicUsize},
 };
 
 use ffmpeg_sys_next as ffi;
 
-use super::super::{ffmpeg_error, vulkan_decode_device_from_ref};
+use super::super::{ffmpeg_error, surface::track_surface, vulkan_decode_device_from_ref};
 use crate::backend::ffmpeg::AvFrame;
 use crate::render_host::{FfmpegAvBufferRef, VulkanDecodeDevice};
 
@@ -165,27 +162,6 @@ fn mapping_error(stage: &str, result: i32) -> String {
         "FFmpeg {stage} GPU 帧映射失败：code={result}, error={}；该模式不回退内存回传，请检查设备、DMA-BUF/modifier 支持或选择回传内存模式",
         ffmpeg_error(result)
     )
-}
-
-fn track_surface(frame: *mut ffi::AVFrame, counter: &Arc<AtomicUsize>) -> Result<(), String> {
-    let slot = unsafe { (*frame).buf.iter_mut().find(|buffer| buffer.is_null()) }
-        .ok_or("VA-API/Vulkan 帧没有可用的 surface 计数引用槽")?;
-    let owner = Box::into_raw(Box::new(Arc::clone(counter)));
-    let reference = unsafe {
-        ffi::av_buffer_create(ptr::null_mut(), 0, Some(release_surface), owner.cast(), 0)
-    };
-    if reference.is_null() {
-        unsafe { drop(Box::from_raw(owner)) };
-        return Err("FFmpeg 创建 VA-API surface 计数引用失败".to_string());
-    }
-    counter.fetch_add(1, Ordering::AcqRel);
-    *slot = reference;
-    Ok(())
-}
-
-unsafe extern "C" fn release_surface(opaque: *mut std::ffi::c_void, _: *mut u8) {
-    let counter = unsafe { Box::from_raw(opaque.cast::<Arc<AtomicUsize>>()) };
-    counter.fetch_sub(1, Ordering::AcqRel);
 }
 
 #[cfg(test)]

@@ -4455,9 +4455,15 @@ fn hevc_same_hardware_reopen_mode(
     active_backend
         .map(crate::HardwareDecodeBackend::forced_mode)
         .unwrap_or(match requested {
-            HardwareDecodeMode::ForceVaapi => HardwareDecodeMode::ForceVaapi,
-            HardwareDecodeMode::ForceVaapiVulkan => HardwareDecodeMode::ForceVaapiVulkan,
-            _ => HardwareDecodeMode::ForceVulkan,
+            HardwareDecodeMode::Auto | HardwareDecodeMode::AutoWithCopyback
+                if cfg!(target_os = "macos") =>
+            {
+                HardwareDecodeMode::ForceVideoToolbox
+            }
+            HardwareDecodeMode::Auto
+            | HardwareDecodeMode::AutoWithCopyback
+            | HardwareDecodeMode::Off => HardwareDecodeMode::ForceVulkan,
+            forced => forced,
         })
 }
 

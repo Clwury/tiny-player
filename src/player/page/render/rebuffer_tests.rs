@@ -44,8 +44,9 @@ fn output_rebuffer_shows_loading_over_retained_frame_until_output_actually_resum
             point(px(0.0), px(0.0)),
             size(px(1100.0), px(800.0)),
         ));
-        page.presentation.frame.current =
-            Some(render_image(BgraImage::new(vec![0; 8], 2, 1).unwrap()));
+        page.presentation.frame.current = Some(VisibleFrame::Image(render_image(
+            BgraImage::new(vec![0; 8], 2, 1).unwrap(),
+        )));
         cx.notify();
     });
     draw_frame(cx);

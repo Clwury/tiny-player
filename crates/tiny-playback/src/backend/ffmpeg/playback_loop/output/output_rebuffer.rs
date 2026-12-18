@@ -273,6 +273,8 @@ impl PlaybackResumeWaterline {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::backend::ffmpeg) struct PlaybackResumeWaterlineOptions {
+    #[cfg(target_os = "macos")]
+    video_surface_limited: bool,
     audio_output_buffered_until_nsecs: Option<u64>,
     allow_delayed_audio_start: bool,
     initial_delayed_audio_start_timeline_nsecs: Option<u64>,
@@ -1166,6 +1168,21 @@ fn rebuffer_playback_resume_waterline_with_options(
         )),
         has_audio_output,
         PlaybackResumeWaterlineOptions {
+            // At 60 fps the eight retained VT frames cover about 133 ms.
+            // Waiting for a full second would deadlock packet admission.
+            // Relax only video, keeping the audio and demux targets intact.
+            #[cfg(target_os = "macos")]
+            video_surface_limited: output_resource_pressure
+                && queued_video_frames.front().is_some_and(|frame| {
+                    matches!(
+                        frame.frame.pixels,
+                        crate::render_host::FramePixels::VideoToolbox { .. }
+                    )
+                })
+                && super::scheduled_video_queue::queued_video_contiguous_frame_count_from_nsecs(
+                    queued_video_frames,
+                    resume_timeline_nsecs,
+                ) >= 2,
             audio_output_buffered_until_nsecs,
             allow_delayed_audio_start: audio_output_buffered_until_nsecs.is_none(),
             rebuffer_delayed_audio_start_timeline_nsecs,
@@ -1406,7 +1423,10 @@ pub(in crate::backend::ffmpeg) fn playback_resume_waterline_with_target(
     let video_first_audio_gap_reset =
         options.allow_audio_gap_at_video_resume && rebuffer_delayed_audio_start_gap_nsecs.is_some();
     let decoded_video_ready = decoded_video_forward_nsecs.is_some_and(|duration| {
-        duration >= target_nsecs
+        let covered = duration >= target_nsecs;
+        #[cfg(target_os = "macos")]
+        let covered = covered || (options.video_surface_limited && duration > 0);
+        covered
             && (initial_video_clock_until_delayed_audio
                 || video_first_audio_gap_reset
                 || delayed_audio_start_gap_nsecs.is_none_or(|gap| {
@@ -1748,6 +1768,47 @@ mod tests {
             idle: false,
             forward_bytes: 0,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn videotoolbox_pressure_relaxes_only_contiguous_video_coverage() {
+        use crate::backend::ffmpeg::AvFrame;
+        use crate::render_host::FfmpegFrameRef;
+
+        // No device needed. Only the frame kind and timestamps reach the gate.
+        let mut source = AvFrame::new().unwrap();
+        let raw = source.as_mut_ptr();
+        unsafe {
+            (*raw).buf[0] = ffmpeg_sys_next::av_buffer_alloc(1);
+            assert!(!(*raw).buf[0].is_null());
+        }
+        let mut frames = queued_video_window(0, DEFAULT_VIDEO_FRAME_DURATION_NSECS * 8);
+        for frame in &mut frames {
+            frame.frame.pixels = FramePixels::VideoToolbox {
+                frame: FfmpegFrameRef::new_ref(raw).unwrap(),
+                copyback: false,
+            };
+        }
+        let resume = |queue: &VecDeque<QueuedVideoFrame>, pressure, audio, demux| {
+            super::rebuffer_playback_resume_waterline_with_resource_pressure(
+                queue,
+                &PendingStartAudio::default(),
+                0,
+                ready_demux_watermark(demux),
+                None,
+                false,
+                audio,
+                pressure,
+            )
+        };
+        let ready = 2_000_000_000;
+        assert!(!resume(&frames, false, false, ready).ready());
+        assert!(resume(&frames, true, false, ready).ready());
+        assert!(!resume(&frames, true, true, ready).ready());
+        assert!(!resume(&frames, true, false, 0).ready());
+        frames[1].timeline_nsecs = ready;
+        assert!(!resume(&frames, true, false, ready).ready());
     }
 
     #[test]

@@ -72,9 +72,11 @@ TINY_DEV_SETTINGS=1 ./target/release/tiny-player
 
 两种设置窗口的“播放”页均提供“硬件解码”选项：
 
-- **自动（默认）**：用户设置下，Linux NVIDIA 按 Vulkan → VA-API 映射 Vulkan → 软件解码尝试；其他 Linux GPU 按 VA-API 映射 Vulkan → Vulkan → 软件解码尝试。开发设置选择“自动”时，在软件解码之前增加 VA-API 回传内存候选。Windows 均保持 Vulkan → 软件解码。
+- **自动（默认）**：用户设置下，Linux NVIDIA 按 Vulkan → VA-API 映射 Vulkan → 软件解码尝试；其他 Linux GPU 按 VA-API 映射 Vulkan → Vulkan → 软件解码尝试。开发设置选择“自动”时，在软件解码之前增加 VA-API 回传内存候选。Windows 均保持 Vulkan → 软件解码。macOS 依次尝试 VideoToolbox 和软件解码，开发设置会在两者之间加上 VideoToolbox 回传内存。
 - **关闭（软件解码）**：使用 CPU 解码视频。
-- **强制 Vulkan**：必须使用 Vulkan 硬件解码，不可用或恢复失败时报错，不回退到软件解码。
+- **强制 VideoToolbox（仅 macOS）** 使用系统解码器输出 CoreVideo 帧，由 GPUI Metal 显示。配置值为 `force_videotoolbox`，环境覆盖为 `TINY_HWDEC=videotoolbox`。
+- **强制 VideoToolbox（回传内存，仅 macOS 开发设置）** 在渲染线程下载 YUV 后转为 BGRA。配置值为 `force_videotoolbox_copy`，环境覆盖为 `TINY_HWDEC=videotoolbox-copy`。这两种强制模式遇到错误都会停止播放。见 [macOS 验证步骤](gpui-video-macos.md)。
+- **强制 Vulkan（Linux 和 Windows）**：必须使用 Vulkan 硬件解码，不可用或恢复失败时报错，不回退到软件解码。
 - **强制 VA-API（回传内存，仅 Linux 开发设置）**：使用 VA-API 解码，将原始位深的 NV12/P010 等 YUV 帧下载到内存后交给现有 Vulkan/libplacebo 渲染；不可用或恢复失败时报错，不切换到 Vulkan 硬解或软件解码。用户设置不提供此选项。
 - **强制 VA-API（映射 Vulkan，仅 Linux）**：性能路径，通过 DMA-BUF 将 NV12/P010 GPU 帧直接映射到 Vulkan，省去原始 YUV 帧的 CPU 下载和上传。要求驱动支持外部内存、DRM modifier 和同步导入；映射或渲染失败时报错，不自动切换到回传模式。
 

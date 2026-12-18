@@ -2,7 +2,18 @@ use std::{mem, os::raw::c_int, ptr, sync::Arc};
 
 use ffmpeg_sys_next as ffmpeg_ffi;
 
-use crate::ffmpeg_vulkan::{AV_DOVI_MAX_EXT_BLOCKS, AVDOVIDmData, AVDOVIDmLevel1};
+#[allow(
+    non_camel_case_types,
+    non_snake_case,
+    non_upper_case_globals,
+    dead_code,
+    clippy::all
+)]
+mod bindings {
+    include!(concat!(env!("OUT_DIR"), "/ffmpeg_dovi_bindings.rs"));
+}
+
+use bindings::{AV_DOVI_MAX_EXT_BLOCKS, AVDOVIDmData, AVDOVIDmLevel1};
 
 // ffmpeg-sys-next does not expose dovi_meta.h, and libplacebo's FFmpeg mapper
 // is static inline. Keep the small ABI shim in one place.

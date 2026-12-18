@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) struct VideoFrameElement {
-    pub(super) frame: Arc<RenderImage>,
+    pub(super) frame: VisibleFrame,
     pub(super) source_size: RenderSize,
 }
 
@@ -62,13 +62,21 @@ impl gpui::Element for VideoFrameElement {
 
         // The adaptive viewport already keeps the fitted image inside the
         // window's corners. No rounded image mask or cropping is needed.
-        _ = window.paint_image(
-            bounds,
-            fitted_bounds,
-            gpui::Corners::default(),
-            self.frame.clone(),
-            0,
-            false,
-        );
+        match &self.frame {
+            #[cfg(target_os = "macos")]
+            VisibleFrame::Surface { buffer, .. } => {
+                window.paint_surface(fitted_bounds, buffer.clone())
+            }
+            VisibleFrame::Image(image) => {
+                _ = window.paint_image(
+                    bounds,
+                    fitted_bounds,
+                    gpui::Corners::default(),
+                    image.clone(),
+                    0,
+                    false,
+                );
+            }
+        }
     }
 }

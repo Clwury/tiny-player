@@ -3,7 +3,9 @@ use std::{
     net::{TcpListener, TcpStream},
 };
 
-use crate::render_host::{DecodedFrame, FramePixels, RawVideoFormat, RawVideoPlanes};
+use crate::render_host::{DecodedFrame, FramePixels};
+#[cfg(not(target_os = "macos"))]
+use crate::render_host::{RawVideoFormat, RawVideoPlanes};
 use crate::{BackendControl, BackendLoadRequest, HardwareDecodeMode, PlaybackSeekableCacheMode};
 
 use super::super::{
@@ -86,15 +88,32 @@ fn wait_for_frame(backend: &mut FfmpegBackend, position_seconds: f64) -> Decoded
 
 fn assert_target_frame(frame: &DecodedFrame, position_seconds: f64) {
     assert_eq!(frame.pts.unwrap().nsecs, seconds_to_nsecs(position_seconds));
-    let FramePixels::RawVideo(raw) = &frame.pixels else {
-        panic!("software fixture must produce a raw video frame");
-    };
-    assert_eq!(raw.format, RawVideoFormat::I420);
-    let RawVideoPlanes::Owned(planes) = &raw.planes;
     let expected_luma = 16 + (position_seconds * 10.0).round() as u8 * 3;
-    assert_eq!(planes[0].data[0], expected_luma);
-    assert_eq!(planes[1].data[0], 128);
-    assert_eq!(planes[2].data[0], 128);
+    #[cfg(target_os = "macos")]
+    {
+        let FramePixels::Bgra8(pixels) = &frame.pixels else {
+            panic!("software fixture must produce a BGRA frame");
+        };
+        // Neutral chroma and limited-range Y give equal B, G and R.
+        let gray = (f32::from(expected_luma - 16) * 255.0 / 219.0).round() as u8;
+        assert!(
+            pixels[..3].iter().all(|v| v.abs_diff(gray) <= 2),
+            "expected {gray}, got {:?}",
+            &pixels[..4]
+        );
+        assert_eq!(pixels[3], 255);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let FramePixels::RawVideo(raw) = &frame.pixels else {
+            panic!("software fixture must produce a raw video frame");
+        };
+        assert_eq!(raw.format, RawVideoFormat::I420);
+        let RawVideoPlanes::Owned(planes) = &raw.planes;
+        assert_eq!(planes[0].data[0], expected_luma);
+        assert_eq!(planes[1].data[0], 128);
+        assert_eq!(planes[2].data[0], 128);
+    }
 }
 
 fn assert_remains_paused(backend: &mut FfmpegBackend, position_seconds: f64) {
@@ -324,7 +343,14 @@ fn backward_seek_renews_native_http_at_the_same_frame() {
     for mode in [PlaybackSeekMode::Fast, PlaybackSeekMode::Precise] {
         let (first, second) =
             seek_past_stalled_http_response(2.04, PlaybackCacheMode::Disabled, mode);
-        assert_eq!(second + 1, first);
+        // The second seek can interrupt FFmpeg while it is still parsing the
+        // first response headers. It then opens the original range directly.
+        // After the first seek has committed, AVIO needs the one-byte rewind.
+        // In both cases the stalled socket stays open and we verify frame 20.
+        assert!(
+            second == first || second + 1 == first,
+            "{first} -> {second}"
+        );
     }
 }
 
@@ -362,7 +388,13 @@ fn replace_unread_http_seek(mode: PlaybackCacheMode, initial_target: f64) {
         let (mut replacement, second) = accept_video_range(&listener, len);
         // The cached reader can renew at the original cursor and consume
         // the gap. Native HTTP may seek back one byte to force a new Range.
-        assert!(second == first || second + 1 == first || second == first + delta);
+        if mode == PlaybackCacheMode::Disabled && delta == 0 {
+            // Here the caller waits for seek_stream to return before replacing
+            // the request, so this always exercises the committed AVIO cursor.
+            assert_eq!(second + 1, first);
+        } else {
+            assert!(second == first || second + 1 == first || second == first + delta);
+        }
         let _ = replacement.write_all(&video[second..]);
         drop(stalled);
     });

@@ -71,6 +71,7 @@ fn forced_hardware_format_selection_rejects_software_only_negotiation() {
     let decoder = Decoder::open_h264_for_test();
     for format in [
         ffi::AVPixelFormat::AV_PIX_FMT_VULKAN,
+        ffi::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX,
         ffi::AVPixelFormat::AV_PIX_FMT_VAAPI,
     ] {
         let mut selection = VideoHwFormatSelection {

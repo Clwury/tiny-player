@@ -1,23 +1,34 @@
+#[cfg(not(target_os = "macos"))]
+use std::env;
 use std::sync::atomic::AtomicUsize;
-use std::{env, os::raw::c_int, ptr, sync::Arc};
+use std::{os::raw::c_int, ptr, sync::Arc};
 
 use crate::HardwareDecodeBackend;
 pub(super) use crate::HardwareDecodeMode;
+#[cfg(not(target_os = "macos"))]
 use crate::ffmpeg_vulkan as vulkan_ffi;
+use crate::render_host::{FfmpegAvBufferRef, VulkanDecodeDevice};
+#[cfg(not(target_os = "macos"))]
 use crate::render_host::{
-    FfmpegAvBufferRef, RawVideoFormat, RenderSize, VulkanDecodeDevice, VulkanDecodeQueue,
-    VulkanDecodeQueues, VulkanVideoPlane,
+    RawVideoFormat, RenderSize, VulkanDecodeQueue, VulkanDecodeQueues, VulkanVideoPlane,
 };
 use ffmpeg_sys_next as ffi;
 
-use super::{VULKAN_DECODED_VIDEO_QUEUE_LIMIT_FRAMES, ffmpeg_error};
+#[cfg(not(target_os = "macos"))]
+use super::VULKAN_DECODED_VIDEO_QUEUE_LIMIT_FRAMES;
+use super::ffmpeg_error;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod surface;
+pub(super) mod transfer;
 mod vaapi;
 pub(super) use vaapi::{download_vaapi_frame, find_vaapi_decoder};
 mod auto;
 pub(super) use auto::AutoDecodePlan;
 
+#[cfg(not(target_os = "macos"))]
 const TINY_VULKAN_EXTRA_HW_FRAMES_ENV: &str = "TINY_VULKAN_EXTRA_HW_FRAMES";
+#[cfg(not(target_os = "macos"))]
 const MPV_VULKAN_EXTRA_HW_FRAMES: c_int = 6;
 // mpv's six-frame default is sufficient for its demand-driven VO pipeline.
 // tiny retains hardware frames in its asynchronous scheduled queue, decoder
@@ -25,10 +36,15 @@ const MPV_VULKAN_EXTRA_HW_FRAMES: c_int = 6;
 // a healthy 30 fps trace owned 33-35 frames at steady state and 41 during a
 // bounded recovery. Size the caller reserve from the scheduled queue's hard
 // limit so it cannot silently drift below tiny's normal external ownership.
+#[cfg(not(target_os = "macos"))]
 const TINY_VULKAN_EXTRA_HW_FRAMES: c_int = VULKAN_DECODED_VIDEO_QUEUE_LIMIT_FRAMES as c_int;
+#[cfg(not(target_os = "macos"))]
 const TINY_VULKAN_EXTRA_HW_FRAMES_MAX: c_int = 64;
+#[cfg(not(target_os = "macos"))]
 const VK_QUEUE_GRAPHICS_BIT: u32 = 0x0000_0001;
+#[cfg(not(target_os = "macos"))]
 const VK_QUEUE_COMPUTE_BIT: u32 = 0x0000_0002;
+#[cfg(not(target_os = "macos"))]
 const VK_QUEUE_TRANSFER_BIT: u32 = 0x0000_0004;
 
 pub(super) struct VideoHwDecodeContext {
@@ -37,7 +53,14 @@ pub(super) struct VideoHwDecodeContext {
 }
 
 enum VideoHwDecodeDevice {
+    #[cfg(not(target_os = "macos"))]
     Vulkan(Arc<VulkanDecodeDevice>),
+    #[cfg(target_os = "macos")]
+    VideoToolbox {
+        device: FfmpegAvBufferRef,
+        copyback: bool,
+        queued_surfaces: Arc<AtomicUsize>,
+    },
     #[cfg(target_os = "linux")]
     Vaapi(FfmpegAvBufferRef),
     #[cfg(target_os = "linux")]
@@ -47,6 +70,7 @@ enum VideoHwDecodeDevice {
     },
 }
 
+#[cfg(not(target_os = "macos"))]
 impl VideoHwDecodeContext {
     pub(super) fn try_create(codec: *const ffi::AVCodec) -> std::result::Result<Self, String> {
         let config = find_vulkan_hw_config(codec)
@@ -91,6 +115,7 @@ impl VideoHwDecodeContext {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn create_vulkan_device() -> Result<Arc<VulkanDecodeDevice>, String> {
     let mut device_ref = ptr::null_mut();
     let result = unsafe {
@@ -123,6 +148,50 @@ fn create_vulkan_device() -> Result<Arc<VulkanDecodeDevice>, String> {
 }
 
 impl VideoHwDecodeContext {
+    #[cfg(target_os = "macos")]
+    fn create_videotoolbox_device() -> Result<FfmpegAvBufferRef, String> {
+        let mut reference = ptr::null_mut();
+        let result = unsafe {
+            ffi::av_hwdevice_ctx_create(
+                &mut reference,
+                ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX,
+                ptr::null(),
+                ptr::null_mut(),
+                0,
+            )
+        };
+        if result < 0 {
+            unsafe { ffi::av_buffer_unref(&mut reference) };
+            return Err(format!(
+                "FFmpeg 创建 VideoToolbox 设备失败：{}",
+                ffmpeg_error(result)
+            ));
+        }
+        let device = FfmpegAvBufferRef::new_ref(reference).map_err(|e| e.to_string());
+        unsafe { ffi::av_buffer_unref(&mut reference) };
+        device
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn try_create_videotoolbox(
+        copyback: bool,
+        plan: Option<&AutoDecodePlan>,
+    ) -> Result<Self, String> {
+        let device = match plan {
+            Some(plan) => plan.videotoolbox_device(),
+            None => Self::create_videotoolbox_device(),
+        }?;
+        Ok(Self {
+            pixel_format: ffi::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX,
+            device: VideoHwDecodeDevice::VideoToolbox {
+                device,
+                copyback,
+                queued_surfaces: Arc::default(),
+            },
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
     pub(super) fn try_create_vaapi(
         codec: *const ffi::AVCodec,
         map_to_vulkan: bool,
@@ -154,6 +223,15 @@ impl VideoHwDecodeContext {
 
     pub(super) fn backend(&self) -> HardwareDecodeBackend {
         match &self.device {
+            #[cfg(target_os = "macos")]
+            VideoHwDecodeDevice::VideoToolbox {
+                copyback: false, ..
+            } => HardwareDecodeBackend::VideoToolbox,
+            #[cfg(target_os = "macos")]
+            VideoHwDecodeDevice::VideoToolbox { copyback: true, .. } => {
+                HardwareDecodeBackend::VideoToolboxCopy
+            }
+            #[cfg(not(target_os = "macos"))]
             VideoHwDecodeDevice::Vulkan(_) => HardwareDecodeBackend::Vulkan,
             #[cfg(target_os = "linux")]
             VideoHwDecodeDevice::Vaapi(_) => HardwareDecodeBackend::Vaapi,
@@ -164,6 +242,9 @@ impl VideoHwDecodeContext {
 
     pub(super) fn device(&self) -> Option<Arc<VulkanDecodeDevice>> {
         match &self.device {
+            #[cfg(target_os = "macos")]
+            VideoHwDecodeDevice::VideoToolbox { .. } => None,
+            #[cfg(not(target_os = "macos"))]
             VideoHwDecodeDevice::Vulkan(device) => Some(device.clone()),
             #[cfg(target_os = "linux")]
             VideoHwDecodeDevice::Vaapi(_) => None,
@@ -174,6 +255,9 @@ impl VideoHwDecodeContext {
 
     fn device_ref(&self) -> *mut ffi::AVBufferRef {
         match &self.device {
+            #[cfg(target_os = "macos")]
+            VideoHwDecodeDevice::VideoToolbox { device, .. } => device.as_ptr(),
+            #[cfg(not(target_os = "macos"))]
             VideoHwDecodeDevice::Vulkan(device) => device.device_ref(),
             #[cfg(target_os = "linux")]
             VideoHwDecodeDevice::Vaapi(device) => device.as_ptr(),
@@ -201,6 +285,9 @@ impl VideoHwDecodeContext {
         if device_ref.is_null() {
             return Err("FFmpeg 复制硬解设备引用失败".to_string());
         }
+        // VideoToolbox only needs the device. The two other backends
+        // configure their own thread and surface reserves below.
+        unsafe { (*context).hw_device_ctx = device_ref };
         #[cfg(target_os = "linux")]
         if self.pixel_format == ffi::AVPixelFormat::AV_PIX_FMT_VAAPI {
             // Copyback completes in receive_frames before output is queued, so
@@ -216,7 +303,6 @@ impl VideoHwDecodeContext {
                 COPYBACK_EXTRA_HW_FRAMES
             };
             unsafe {
-                (*context).hw_device_ctx = device_ref;
                 (*context).extra_hw_frames = (*context).extra_hw_frames.max(reserve);
             }
             tracing::debug!(
@@ -226,45 +312,66 @@ impl VideoHwDecodeContext {
             );
             return Ok(());
         }
-        let decoder_threads = unsafe { (*context).thread_count };
-        let requested_extra_hw_frames =
-            configured_vulkan_extra_hw_frames().unwrap_or(TINY_VULKAN_EXTRA_HW_FRAMES);
-        unsafe {
-            (*context).hw_device_ctx = device_ref;
-            (*context).extra_hw_frames = (*context).extra_hw_frames.max(requested_extra_hw_frames);
-            // Match mpv's vd_lavc hardware setup. FFmpeg has already selected
-            // the requested Vulkan configuration, so a conservative stream
-            // level declaration must not constrain the attached decoder. tiny
-            // imports the returned VkImages directly and already budgets the
-            // externally retained AVFrames above, so avoid an extra implicit
-            // device copy just as mpv does.
-            (*context).hwaccel_flags = vulkan_hwaccel_flags((*context).hwaccel_flags);
-        }
-        tracing::debug!(
-            decoder_threads,
-            mpv_extra_hw_frames = MPV_VULKAN_EXTRA_HW_FRAMES,
-            tiny_extra_hw_frames = TINY_VULKAN_EXTRA_HW_FRAMES,
-            requested_extra_hw_frames,
-            extra_hw_frames = unsafe { (*context).extra_hw_frames },
-            hwaccel_flags = unsafe { (*context).hwaccel_flags },
-            "configured Vulkan decode surface reserve for asynchronous output ownership"
-        );
+        #[cfg(not(target_os = "macos"))]
+        configure_vulkan_output(context);
         Ok(())
     }
 
     pub(super) fn mapped_surface_counter(&self) -> Option<Arc<AtomicUsize>> {
-        #[cfg(target_os = "linux")]
-        if let VideoHwDecodeDevice::VaapiVulkan { mapper, .. } = &self.device {
-            return Some(mapper.surface_counter());
+        match &self.device {
+            #[cfg(target_os = "macos")]
+            VideoHwDecodeDevice::VideoToolbox {
+                queued_surfaces, ..
+            } => Some(Arc::clone(queued_surfaces)),
+            #[cfg(target_os = "linux")]
+            VideoHwDecodeDevice::VaapiVulkan { mapper, .. } => Some(mapper.surface_counter()),
+            #[cfg(not(target_os = "macos"))]
+            _ => None,
         }
-        None
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn track_videotoolbox_frame(&self, frame: *mut ffi::AVFrame) -> Result<(), String> {
+        let VideoHwDecodeDevice::VideoToolbox {
+            queued_surfaces, ..
+        } = &self.device;
+        surface::track_surface(frame, queued_surfaces)
+            .map_err(|error| format!("VideoToolbox {error}"))
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+fn configure_vulkan_output(context: *mut ffi::AVCodecContext) {
+    let decoder_threads = unsafe { (*context).thread_count };
+    let requested_extra_hw_frames =
+        configured_vulkan_extra_hw_frames().unwrap_or(TINY_VULKAN_EXTRA_HW_FRAMES);
+    unsafe {
+        (*context).extra_hw_frames = (*context).extra_hw_frames.max(requested_extra_hw_frames);
+        // Match mpv's vd_lavc hardware setup. FFmpeg has already selected
+        // the requested Vulkan configuration, so a conservative stream
+        // level declaration must not constrain the attached decoder. tiny
+        // imports the returned VkImages directly and already budgets the
+        // externally retained AVFrames above, so avoid an extra implicit
+        // device copy just as mpv does.
+        (*context).hwaccel_flags = vulkan_hwaccel_flags((*context).hwaccel_flags);
+    }
+    tracing::debug!(
+        decoder_threads,
+        mpv_extra_hw_frames = MPV_VULKAN_EXTRA_HW_FRAMES,
+        tiny_extra_hw_frames = TINY_VULKAN_EXTRA_HW_FRAMES,
+        requested_extra_hw_frames,
+        extra_hw_frames = unsafe { (*context).extra_hw_frames },
+        hwaccel_flags = unsafe { (*context).hwaccel_flags },
+        "configured Vulkan decode surface reserve for asynchronous output ownership"
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
 fn vulkan_hwaccel_flags(existing: c_int) -> c_int {
     existing | ffi::AV_HWACCEL_FLAG_IGNORE_LEVEL | ffi::AV_HWACCEL_FLAG_UNSAFE_OUTPUT
 }
 
+#[cfg(not(target_os = "macos"))]
 fn parse_vulkan_extra_hw_frames(value: &str) -> Option<Option<c_int>> {
     let value = value.trim();
     if value.is_empty() || value.eq_ignore_ascii_case("auto") {
@@ -279,6 +386,7 @@ fn parse_vulkan_extra_hw_frames(value: &str) -> Option<Option<c_int>> {
         .map(Some)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn configured_vulkan_extra_hw_frames() -> Option<c_int> {
     let Ok(value) = env::var(TINY_VULKAN_EXTRA_HW_FRAMES_ENV) else {
         return None;
@@ -297,11 +405,13 @@ fn configured_vulkan_extra_hw_frames() -> Option<c_int> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct VulkanHwConfig {
     pixel_format: ffi::AVPixelFormat,
 }
 
+#[cfg(not(target_os = "macos"))]
 fn find_vulkan_hw_config(codec: *const ffi::AVCodec) -> Option<VulkanHwConfig> {
     supports_hw_config(
         codec,
@@ -317,7 +427,13 @@ pub(super) fn find_hardware_decoder(
     preferred: *const ffi::AVCodec,
     mode: HardwareDecodeMode,
 ) -> Result<*const ffi::AVCodec, String> {
-    let (device_type, pixel_format, name) = if mode.uses_vaapi() {
+    let (device_type, pixel_format, name) = if mode.uses_videotoolbox() {
+        (
+            ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX,
+            ffi::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX,
+            "VideoToolbox",
+        )
+    } else if mode.uses_vaapi() {
         (
             ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI,
             ffi::AVPixelFormat::AV_PIX_FMT_VAAPI,
@@ -377,6 +493,7 @@ fn supports_hw_config(
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn vulkan_decode_device_from_ref(
     device_ref: *mut ffi::AVBufferRef,
 ) -> std::result::Result<VulkanDecodeDevice, String> {
@@ -412,6 +529,7 @@ fn vulkan_decode_device_from_ref(
     ))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn vulkan_queue_flags(vulkan: &vulkan_ffi::AVVulkanDeviceContext) -> u32 {
     #[cfg(ffmpeg_vulkan_queue_flags)]
     {
@@ -425,6 +543,7 @@ fn vulkan_queue_flags(vulkan: &vulkan_ffi::AVVulkanDeviceContext) -> u32 {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn select_decode_queues(
     vulkan: &vulkan_ffi::AVVulkanDeviceContext,
 ) -> std::result::Result<VulkanDecodeQueues, String> {
@@ -445,6 +564,7 @@ fn select_decode_queues(
 
 // bindgen represents these C enums as i32 on MSVC and u32 on GNU targets.
 #[allow(clippy::unnecessary_cast)]
+#[cfg(not(target_os = "macos"))]
 fn find_queue(
     queue_families: &[vulkan_ffi::AVVulkanDeviceQueueFamily],
     flag: u32,
@@ -461,6 +581,7 @@ fn find_queue(
     })
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn is_vulkan_frame(frame: *const ffi::AVFrame) -> bool {
     unsafe {
         !frame.is_null()
@@ -469,6 +590,7 @@ pub(super) fn is_vulkan_frame(frame: *const ffi::AVFrame) -> bool {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn vulkan_sw_format(frame: *const ffi::AVFrame) -> Option<c_int> {
     let hw_frames_ctx = unsafe { (*frame).hw_frames_ctx };
     if hw_frames_ctx.is_null() {
@@ -481,6 +603,7 @@ pub(super) fn vulkan_sw_format(frame: *const ffi::AVFrame) -> Option<c_int> {
     Some(unsafe { (*frames).sw_format as c_int })
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) struct VulkanFrameImages {
     pub(super) allocated_size: RenderSize,
     pub(super) usage: u32,
@@ -488,6 +611,7 @@ pub(super) struct VulkanFrameImages {
 }
 
 #[allow(clippy::unnecessary_cast)]
+#[cfg(not(target_os = "macos"))]
 pub(super) fn vulkan_frame_planes(
     frame: *const ffi::AVFrame,
     raw_format: RawVideoFormat,
@@ -552,7 +676,7 @@ pub(super) fn vulkan_frame_planes(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use std::{mem, ptr};
 

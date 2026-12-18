@@ -22,9 +22,10 @@ pub(super) mod windows;
 const WINDOW_BORDER_WIDTH: Pixels = px(1.0);
 
 /// Linux can fall back to system decorations even when we requested Client.
-/// Windows and macOS retain their existing native/custom titlebar integration.
+/// macOS uses the native titlebar and traffic lights, including in the player.
 pub(crate) fn window_uses_system_decorations(window: &Window) -> bool {
-    cfg!(target_os = "linux") && matches!(window.window_decorations(), Decorations::Server)
+    cfg!(target_os = "macos")
+        || (cfg!(target_os = "linux") && matches!(window.window_decorations(), Decorations::Server))
 }
 
 pub(super) fn sync_window_decorations(window: &mut Window, title: SharedString, cx: &mut App) {
@@ -334,19 +335,19 @@ pub(crate) fn app_window_options(
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(minimum_size),
-        window_decorations: Some(if cfg!(target_os = "windows") {
+        window_decorations: Some(if cfg!(any(target_os = "windows", target_os = "macos")) {
             WindowDecorations::Server
         } else {
             WindowDecorations::Client
         }),
-        window_background: if cfg!(target_os = "windows") {
+        window_background: if cfg!(any(target_os = "windows", target_os = "macos")) {
             WindowBackgroundAppearance::Opaque
         } else {
             WindowBackgroundAppearance::Transparent
         },
         titlebar: Some(TitlebarOptions {
             title: Some(title),
-            appears_transparent: true,
+            appears_transparent: !cfg!(target_os = "macos"),
             traffic_light_position: None,
         }),
         app_id: Some(APP_ID.to_string()),
@@ -493,8 +494,8 @@ mod tests {
         assert_eq!(options.window_bounds, Some(WindowBounds::Windowed(bounds)));
         let titlebar = options.titlebar.unwrap();
         assert_eq!(titlebar.title.as_deref(), Some(APP_NAME));
-        assert!(titlebar.appears_transparent);
-        if cfg!(target_os = "windows") {
+        assert_eq!(titlebar.appears_transparent, !cfg!(target_os = "macos"));
+        if cfg!(any(target_os = "windows", target_os = "macos")) {
             assert_eq!(options.window_decorations, Some(WindowDecorations::Server));
             assert_eq!(
                 options.window_background,
@@ -590,7 +591,11 @@ mod tests {
                 for (width, height) in [(900.0, 600.0), (1100.0, 720.0)] {
                     cx.simulate_resize(size(px(width), px(height)));
                     // TestWindow reports Server, including on Linux.
-                    let client_frame = !cfg!(any(target_os = "windows", target_os = "linux"));
+                    let client_frame = !cfg!(any(
+                        target_os = "windows",
+                        target_os = "linux",
+                        target_os = "macos"
+                    ));
                     assert_border(cx, width, height, client_frame);
                     cx.update(|window, _| {
                         window.toggle_fullscreen();

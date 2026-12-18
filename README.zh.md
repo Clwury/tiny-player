@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-Tiny Player 是使用 Rust 和 GPUI 构建的原生 Emby 桌面客户端，面向 Linux 与 Windows。播放器使用 FFmpeg 解码，通过 Vulkan 和 libplacebo 完成视频渲染与色彩处理。
+Tiny Player 是使用 Rust 和 GPUI 构建的原生 Emby 桌面客户端，支持 Linux、Windows 和 macOS。播放器使用 FFmpeg 解码，Linux 和 Windows 通过 Vulkan 与 libplacebo 渲染，macOS 使用 GPUI Metal 显示 SDR 视频。
 
 ## 功能
 
@@ -10,11 +10,11 @@ Tiny Player 是使用 Rust 和 GPUI 构建的原生 Emby 桌面客户端，面�
 - **媒体库浏览**：电影与剧集海报、搜索、收藏、继续观看，以及季和单集选择。
 - **影片详情**：展示影片 Logo、简介、评分、时长、上映日期、分辨率与动态范围信息。
 - **播放与选轨**：选择视频版本、音轨和字幕，设置语言偏好，同步播放进度。
-- **视频处理**：软件解码、Vulkan 硬件解码、Linux VA-API 回传或 Vulkan GPU 映射，以及 HDR 色调映射；硬解能力取决于显卡、驱动和视频编码。
+- **视频处理**：全平台软件解码、macOS VideoToolbox、Linux VA-API，以及 Linux 和 Windows 的 Vulkan 硬解与 HDR 色调映射；硬解能力取决于显卡、驱动和视频编码。
 - **播放体验**：全屏、倍速、字幕大小和位置调整、播放信息面板，以及可配置的内存和磁盘缓存。
 - **字幕外观**：文字字幕的颜色、描边开关与背景预设，并记住字幕大小和垂直位置；位图字幕保留原始样式，仅应用大小、位置与时序。
 - **手柄播放快捷操作**：标准手柄按键支持暂停、跳转、音量、倍速、字幕大小和位置调整以及返回详情。
-- **播放时保持唤醒**：播放视频时自动请求禁止自动锁屏、屏幕节能与睡眠；暂停、缓冲导致暂停、播放结束或关闭播放器时自动释放请求。
+- **播放时保持唤醒**：Linux 和 Windows 播放视频时自动请求禁止自动锁屏、屏幕节能与睡眠；暂停、缓冲导致暂停、播放结束或关闭播放器时自动释放请求。
 
 ## 应用截图
 
@@ -28,7 +28,8 @@ Tiny Player 是使用 Rust 和 GPUI 构建的原生 Emby 桌面客户端，面�
 | --- | --- |
 | Linux 预编译包 | x86_64 GNU/Linux，glibc 2.39 或更新版本，Wayland 或 X11 桌面会话 |
 | Windows 便携包 | Windows 10 22H2 / Windows 11 x64，支持 Direct3D 11 的显卡与驱动 |
-| 视频处理 | 可用的 Vulkan 显卡驱动；使用软件解码时，视频处理仍需要 Vulkan |
+| Linux 和 Windows 视频处理 | 软件解码和硬件解码都需要 Vulkan 驱动 |
+| macOS 源码构建 | 支持 Metal 的 Mac，已在 Apple Silicon 上验证 SDR 播放，无需 Vulkan 或 libplacebo |
 
 Linux 包还需要与 Ubuntu 24.04 或更新版本兼容的宿主 `libva.so.2`、`libva-drm.so.2` 和 `libdrm.so.2`。需要对应系统驱动和设备访问权限；可用 `TINY_VAAPI_DEVICE=/dev/dri/renderD128` 指定设备。用户设置的“自动”在 Linux NVIDIA 上按 Vulkan → VA-API 映射 Vulkan → 软件解码尝试，其他 Linux GPU 交换前两项；Windows 保持 Vulkan → 软件解码。开发设置保留“强制 VA-API（回传内存）”，其“自动”也在软解之前保留回传候选；环境变量 `TINY_HWDEC=vaapi` 和 `auto-copy` 分别选择这两种开发模式。详见[解码设置](docs/settings.md)和[真机验证](docs/playback-engine.md)。
 性能路径选择“强制 VA-API（映射 Vulkan）”，或设置 `TINY_HWDEC=vaapi-vulkan`，通过 DMA-BUF 直接映射 NV12/P010 GPU 帧，省去解码 YUV 帧的 CPU 回传与上传。需要驱动支持 Vulkan 外部内存、DRM modifier 和同步；强制模式失败明确报错，可在开发设置切回回传模式。
@@ -124,6 +125,17 @@ AppImage 内嵌 GitHub Release 更新信息，并提供同名 `.zsync`，供外�
 ```
 
 脚本准备原生依赖并生成 `dist/` 下的应用目录与 ZIP。详细环境准备、离线构建与检查方法见 [Windows 打包说明](docs/windows-packaging.md)。
+
+### macOS 源码构建
+
+准备 Rust 1.100 或以上版本、Xcode Command Line Tools、pkg-config 和带 VideoToolbox 的 FFmpeg 8.1 或 9.x。可使用 Homebrew 安装原生依赖。
+
+```sh
+brew install pkgconf ffmpeg
+cargo run --locked --bin tiny-player
+```
+
+默认先尝试 VideoToolbox，失败后回退软件解码。可用 `TINY_HWDEC=off` 和 `TINY_HWDEC=videotoolbox` 分别验证。当前支持 SDR，PQ、HLG 和 Dolby Vision Profile 5 需选择兼容片源。详见 [macOS 播放与验证](docs/gpui-video-macos.md)。
 
 ### 从源码运行
 

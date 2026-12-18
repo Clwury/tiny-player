@@ -1,6 +1,6 @@
 # Plays 的 GPUI 视频路径与 tiny-player 改造建议
 
-[两种输出方案对比](gpui-video-comparison.md) · [方案 A · DMA-BUF](gpui-video-dmabuf.md) · [方案 B · 共享 VkDevice](gpui-video-shared-vkdevice.md)
+[两种输出方案对比](gpui-video-comparison.md) · [方案 A · DMA-BUF](gpui-video-dmabuf.md) · [方案 B · 共享 VkDevice](gpui-video-shared-vkdevice.md) · [macOS 适配方案与 M1 实测](gpui-video-macos.md)
 
 **Plays 的 Linux 本地播放仍有整帧 CPU 往返。** 它把常见视频的 YUV 转 RGB 放进 GPUI 绘制阶段，减少了传给 GPU 的像素数据量。macOS 的 VideoToolbox 路径可避免显式 CPU 回读，其中部分 HDR 帧还可以直接使用解码器给出的像素缓冲。
 

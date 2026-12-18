@@ -1,12 +1,13 @@
 use ffmpeg_sys_next as ffi;
 
+#[cfg(target_os = "linux")]
 use super::ffmpeg_error;
-use crate::backend::ffmpeg::{AvFrame, video::ffmpeg_raw_video_format};
+use crate::backend::ffmpeg::AvFrame;
 
 #[cfg(target_os = "linux")]
 pub(super) mod vulkan;
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, not(target_os = "macos"))))]
 fn supports_vaapi(codec: *const ffi::AVCodec) -> bool {
     super::supports_hw_config(
         codec,
@@ -85,38 +86,8 @@ fn download_frame_with(
     {
         return Err("FFmpeg 帧不是 VA-API 硬件帧".to_string());
     }
-    let frames_ref = unsafe { (*frame).hw_frames_ctx };
-    if frames_ref.is_null() || unsafe { (*frames_ref).data.is_null() } {
-        return Err("FFmpeg VA-API 帧缺少 hw_frames_ctx".to_string());
-    }
-    let frames = unsafe { &*((*frames_ref).data as *const ffi::AVHWFramesContext) };
-    let format = frames.sw_format;
-    if ffmpeg_raw_video_format(format as i32).is_none() {
-        return Err(format!("FFmpeg VA-API 回传不支持像素格式 {format:?}"));
-    }
-    let mut downloaded = AvFrame::new()?;
-    // Request the original bit depth explicitly instead of allowing FFmpeg
-    // to select the first downloadable format (which could be 8-bit NV12).
-    unsafe { (*downloaded.as_mut_ptr()).format = format as i32 };
-    let result = transfer(downloaded.as_mut_ptr(), frame);
-    if result < 0 {
-        return Err(format!(
-            "FFmpeg 下载 VA-API 视频帧失败：code={result}, error={}",
-            ffmpeg_error(result)
-        ));
-    }
-    if unsafe { (*downloaded.as_mut_ptr()).format } != format as i32 {
-        return Err("FFmpeg VA-API 回传改变了视频像素格式".to_string());
-    }
-    let result = unsafe { ffi::av_frame_copy_props(downloaded.as_mut_ptr(), frame) };
-    if result < 0 {
-        return Err(format!(
-            "FFmpeg 复制 VA-API 视频帧属性失败：{}",
-            ffmpeg_error(result)
-        ));
-    }
-    Ok(downloaded)
+    super::transfer::download(frame, "VA-API", transfer).map(|(frame, _)| frame)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests;

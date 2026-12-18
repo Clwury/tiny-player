@@ -33,8 +33,14 @@ pub struct FramePts {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum FramePixels {
     Bgra8(PooledBytes),
+    #[cfg(target_os = "macos")]
+    VideoToolbox {
+        frame: super::FfmpegFrameRef,
+        copyback: bool,
+    },
     RawVideo(RawVideoFrame),
     VulkanVideo(VulkanVideoFrame),
     DmaBufVideo(DmaBufVideoFrame),

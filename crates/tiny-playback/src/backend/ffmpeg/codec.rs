@@ -612,6 +612,9 @@ impl Drop for AvFrame {
 
 pub(super) struct VideoScaler {
     ptr: *mut ffi::SwsContext,
+    src_format: ffi::AVPixelFormat,
+    #[cfg(target_os = "macos")]
+    colorspace: Option<(c_int, c_int)>,
     pub(super) size: RenderSize,
 }
 

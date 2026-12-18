@@ -813,7 +813,11 @@ fn force_vulkan_runtime_failure_does_not_silently_switch_to_software() {
     assert!(!runtime_auto_fallback_allowed(HardwareDecodeMode::Off));
     assert_eq!(
         hevc_same_hardware_reopen_mode(HardwareDecodeMode::Auto, None),
-        HardwareDecodeMode::ForceVulkan
+        if cfg!(target_os = "macos") {
+            HardwareDecodeMode::ForceVideoToolbox
+        } else {
+            HardwareDecodeMode::ForceVulkan
+        }
     );
     assert_eq!(
         hevc_same_hardware_reopen_mode(HardwareDecodeMode::ForceVulkan, None),
@@ -848,6 +852,16 @@ fn auto_hevc_recovery_reopens_the_actual_backend_without_advancing_candidates() 
             HardwareDecodeMode::ForceVaapiVulkan,
         ),
         (HardwareDecodeBackend::Vaapi, HardwareDecodeMode::ForceVaapi),
+        #[cfg(target_os = "macos")]
+        (
+            HardwareDecodeBackend::VideoToolbox,
+            HardwareDecodeMode::ForceVideoToolbox,
+        ),
+        #[cfg(target_os = "macos")]
+        (
+            HardwareDecodeBackend::VideoToolboxCopy,
+            HardwareDecodeMode::ForceVideoToolboxCopy,
+        ),
     ] {
         for mode in [
             HardwareDecodeMode::Auto,

@@ -229,6 +229,56 @@ fn video_fields_match_mpv_hdr_names_and_grouping() {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn metal_display_reports_surface_and_cpu_frames_separately() {
+    let mut info = video_info();
+    info.hardware_decode_backend = Some(HardwareDecodeBackend::VideoToolbox);
+    let video = lines(playback_video_detail_section(Some(&info)).unwrap());
+    assert!(video[0].contains("HW:  videotoolbox"));
+    let display = lines(playback_display_detail_section(
+        info.size,
+        VideoPresenterSnapshot {
+            output: tiny_playback::VideoOutputStats {
+                last_input: Some("VT 420v"),
+                last_output: Some("CoreVideo 420f"),
+                core_video_frames: 8,
+                last_transfer_error: Some(-12905),
+                bgra_frames: 1,
+                bgra_bytes: 1_048_576,
+                ..Default::default()
+            },
+            queued: 0,
+            queue_capacity: 1,
+            rendering: false,
+            ready: false,
+            pending_render_requests: 0,
+            last_render_ms: 0.,
+            average_render_ms: 0.,
+            dropped_frames: 0,
+            blocked_on: None,
+        },
+    ));
+    assert_eq!(display[0], "Display:  gpui    Context:  Metal");
+    assert!(
+        display
+            .iter()
+            .any(|line| line.contains("VT Copyback:  0 frames (0.0 MiB)"))
+    );
+    assert!(display.iter().any(|line| line.contains("OSStatus -12905")));
+    assert!(
+        display
+            .iter()
+            .any(|line| line.contains("VT 420v → CoreVideo 420f"))
+    );
+    assert!(
+        display
+            .iter()
+            .any(|line| line.contains("8 CoreVideo, 1 CPU BGRA (1.0 MiB)"))
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn cpu_input_is_reported_separately_from_shared_gpu_output() {
     let backend = if cfg!(target_os = "windows") {

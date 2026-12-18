@@ -28,6 +28,43 @@ fn main() {
         println!("cargo:rustc-link-arg=-Wl,-rpath,{}", directory.display());
     }
 
+    let libavutil = pkg_config::Config::new()
+        .cargo_metadata(false)
+        .range_version(LIBAVUTIL_MIN_VERSION..LIBAVUTIL_MAX_VERSION)
+        .probe("libavutil")
+        .expect(
+            "supported libavutil range is >= 60.26.100 and < 62 (FFmpeg >= 8.1 and < 10); install FFmpeg 8.1+ or 9.x",
+        );
+    let out_path = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR is set"));
+    let dovi = bindgen::Builder::default()
+        .header_contents(
+            "ffmpeg_dovi_wrapper.h",
+            "#include <libavutil/dovi_meta.h>\n",
+        )
+        .allowlist_type("AVDOVIDmData")
+        .allowlist_var("AV_DOVI_MAX_EXT_BLOCKS")
+        .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
+        .generate_comments(false)
+        .derive_debug(false)
+        .layout_tests(false);
+    add_pkg_config_include_args(dovi, &libavutil)
+        .generate()
+        .expect("failed to generate FFmpeg Dolby Vision bindings")
+        .write_to_file(out_path.join("ffmpeg_dovi_bindings.rs"))
+        .expect("failed to write FFmpeg Dolby Vision bindings");
+
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/core_video.m");
+        cc::Build::new()
+            .file("src/core_video.m")
+            .flag("-fobjc-arc")
+            .compile("tiny_core_video");
+        for framework in ["CoreFoundation", "Foundation", "CoreVideo", "VideoToolbox"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+        return;
+    }
+
     let libplacebo = pkg_config::Config::new()
         .range_version(LIBPLACEBO_MIN_VERSION..LIBPLACEBO_MAX_VERSION)
         .probe("libplacebo")
@@ -53,27 +90,17 @@ fn main() {
         .generate()
         .expect("failed to generate libplacebo bindings");
     placebo_queue_flags.emit_cfg("libplacebo_vulkan_queue_flags");
-    let out_path = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR is set"));
     write_bindings_file(&out_path, "libplacebo_bindings.rs", &bindings);
 
-    let libavutil = pkg_config::Config::new()
-        .cargo_metadata(false)
-        .range_version(LIBAVUTIL_MIN_VERSION..LIBAVUTIL_MAX_VERSION)
-        .probe("libavutil")
-        .expect(
-            "supported libavutil range is >= 60.26.100 and < 62 (FFmpeg >= 8.1 and < 10); install FFmpeg 8.1+ or 9.x",
-        );
     let ffmpeg_queue_flags = StructFieldProbe::new("AVVulkanDeviceContext", "queue_flags");
     let ffmpeg_vulkan_builder = bindgen::Builder::default()
         .header_contents(
             "ffmpeg_vulkan_wrapper.h",
-            "#include <libavutil/hwcontext_vulkan.h>\n#include <libavutil/hwcontext_drm.h>\n#include <libavutil/dovi_meta.h>\n",
+            "#include <libavutil/hwcontext_vulkan.h>\n#include <libavutil/hwcontext_drm.h>\n",
         )
         .allowlist_type("AVVkFrame")
         .allowlist_type("AVVulkan.*")
         .allowlist_type("AVDRM.*")
-        .allowlist_type("AVDOVIDmData")
-        .allowlist_var("AV_DOVI_MAX_EXT_BLOCKS")
         .allowlist_type("Vk.*")
         .allowlist_type("PFN_vkGetPhysicalDeviceProperties2")
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))

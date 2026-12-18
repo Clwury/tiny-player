@@ -4,6 +4,7 @@ use std::ffi::CString;
 
 use super::*;
 
+#[cfg(any(test, not(target_os = "macos")))]
 const NVIDIA_VENDOR_ID: u32 = 0x10de;
 
 /// A playback-local candidate list. Failed candidates are consumed permanently,
@@ -12,6 +13,9 @@ const NVIDIA_VENDOR_ID: u32 = 0x10de;
 pub(in crate::backend::ffmpeg) struct AutoDecodePlan {
     requested_mode: HardwareDecodeMode,
     remaining: VecDeque<HardwareDecodeMode>,
+    #[cfg(target_os = "macos")]
+    videotoolbox: Result<FfmpegAvBufferRef, String>,
+    #[cfg(not(target_os = "macos"))]
     vulkan: Result<Arc<VulkanDecodeDevice>, String>,
     #[cfg(target_os = "linux")]
     vaapi_path: Result<Option<CString>, String>,
@@ -67,7 +71,15 @@ impl AutoDecodePlan {
                 vaapi_path,
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        {
+            Self {
+                requested_mode,
+                remaining: macos_candidates(requested_mode),
+                videotoolbox: VideoHwDecodeContext::create_videotoolbox_device(),
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             Self {
                 requested_mode,
@@ -95,13 +107,25 @@ impl AutoDecodePlan {
     ) -> Self {
         Self {
             requested_mode,
+            #[cfg(target_os = "macos")]
+            remaining: macos_candidates(requested_mode),
+            #[cfg(target_os = "macos")]
+            videotoolbox: Err("test VideoToolbox device unavailable".into()),
+            #[cfg(not(target_os = "macos"))]
             remaining: candidates(cfg!(target_os = "linux"), None, requested_mode).into(),
+            #[cfg(not(target_os = "macos"))]
             vulkan: Err("test Vulkan device unavailable".to_string()),
             #[cfg(target_os = "linux")]
             vaapi_path: Err("test VA-API device unavailable".to_string()),
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn videotoolbox_device(&self) -> Result<FfmpegAvBufferRef, String> {
+        self.videotoolbox.clone()
+    }
+
+    #[cfg(not(target_os = "macos"))]
     pub(super) fn vulkan_device(&self) -> Result<Arc<VulkanDecodeDevice>, String> {
         self.vulkan.clone()
     }
@@ -115,6 +139,18 @@ impl AutoDecodePlan {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn macos_candidates(mode: HardwareDecodeMode) -> VecDeque<HardwareDecodeMode> {
+    use HardwareDecodeMode::{ForceVideoToolbox, ForceVideoToolboxCopy, Off};
+    let mut paths = VecDeque::from([ForceVideoToolbox]);
+    if mode == HardwareDecodeMode::AutoWithCopyback {
+        paths.push_back(ForceVideoToolboxCopy);
+    }
+    paths.push_back(Off);
+    paths
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
 fn candidates(
     linux: bool,
     vendor_id: Option<u32>,
@@ -236,6 +272,22 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn videotoolbox_plan_consumes_each_candidate_once() {
+        use HardwareDecodeMode::*;
+        for mode in [Auto, AutoWithCopyback] {
+            let mut plan = AutoDecodePlan::detect(mode);
+            assert_eq!(plan.next(), Some(ForceVideoToolbox));
+            let mut recovered = plan.clone();
+            if mode == AutoWithCopyback {
+                assert_eq!(recovered.next(), Some(ForceVideoToolboxCopy));
+            }
+            assert_eq!(recovered.next(), Some(Off));
+            assert!(!recovered.has_next());
+        }
+    }
+
+    #[test]
     fn automatic_candidate_order_matches_platform_and_selected_gpu() {
         use HardwareDecodeMode::*;
         assert_eq!(
@@ -278,6 +330,9 @@ mod tests {
             let mut plan = AutoDecodePlan {
                 requested_mode,
                 remaining: candidates(true, None, requested_mode).into(),
+                #[cfg(target_os = "macos")]
+                videotoolbox: Err("unused".into()),
+                #[cfg(not(target_os = "macos"))]
                 vulkan: Err("no Vulkan device".to_string()),
                 #[cfg(target_os = "linux")]
                 vaapi_path: Ok(None),

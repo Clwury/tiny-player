@@ -31,8 +31,12 @@ impl Submission {
 pub(super) struct Completion {
     generation: u64,
     pts: Option<FramePts>,
+    #[cfg(not(target_os = "macos"))]
     path: timing::Path,
+    #[cfg(target_os = "macos")]
+    input: macos::RenderInput,
     started: Instant,
+    #[cfg(not(target_os = "macos"))]
     timing: RenderTiming,
     result: Result<Submission>,
     #[cfg(target_os = "linux")]
@@ -40,6 +44,22 @@ pub(super) struct Completion {
 }
 
 impl Completion {
+    #[cfg(target_os = "macos")]
+    pub(super) fn render(request: VideoRenderRequest, renderer: &mut macos::Renderer) -> Self {
+        let generation = request.generation;
+        let pts = request.frame.pts;
+        let started = Instant::now();
+        let (input, result) = renderer.render(request);
+        Self {
+            generation,
+            pts,
+            started,
+            input,
+            result: result.map(Submission::ready),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
     pub(super) fn render(
         request: VideoRenderRequest,
         number: u64,
@@ -127,28 +147,37 @@ impl Completion {
     }
 
     pub(super) fn publish(
-        mut self,
+        self,
         state: &VideoRenderState,
         results: &mpsc::Sender<VideoRenderResult>,
         queue: &VideoOutputQueue,
-        stats: &mut RenderStats,
+        #[cfg(not(target_os = "macos"))] stats: &mut RenderStats,
     ) -> bool {
+        #[cfg(not(target_os = "macos"))]
+        let mut path = self.path;
         let frame = self
             .result
             .map(|submission| submission.frame)
             .map_err(|error| error.to_string());
         let end = Instant::now();
+        #[cfg(not(target_os = "macos"))]
         if let Ok(frame) = &frame {
-            self.path.output = frame.output_name();
+            path.output = frame.output_name();
             #[cfg(target_os = "linux")]
             if let PresentedFrame::DmaBuf(frame) = frame {
-                self.path.size = frame.size;
+                path.size = frame.size;
             }
         }
         state.finish_render(
+            #[cfg(target_os = "macos")]
+            end.duration_since(self.started),
+            #[cfg(not(target_os = "macos"))]
             self.timing.active_duration(self.started, end),
             self.pts,
-            self.path.input,
+            #[cfg(target_os = "macos")]
+            self.input,
+            #[cfg(not(target_os = "macos"))]
+            path.input,
             frame.as_ref().ok(),
         );
         if results
@@ -163,7 +192,8 @@ impl Completion {
             return false;
         }
         queue.wake_presenter();
-        stats.record(self.timing, end, self.path, self.pts.map(|pts| pts.nsecs));
+        #[cfg(not(target_os = "macos"))]
+        stats.record(self.timing, end, path, self.pts.map(|pts| pts.nsecs));
         true
     }
 }

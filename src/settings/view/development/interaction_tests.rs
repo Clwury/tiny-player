@@ -450,7 +450,11 @@ fn hardware_decode_can_be_found_by_search_and_saved_without_changing_cache_setti
 ) {
     let mut config = PlaybackCacheConfig {
         cache_secs: 42.56789,
-        hardware_decode: HardwareDecodeMode::ForceVulkan,
+        hardware_decode: if cfg!(target_os = "macos") {
+            HardwareDecodeMode::ForceVideoToolbox
+        } else {
+            HardwareDecodeMode::ForceVulkan
+        },
         ..PlaybackCacheConfig::default()
     };
     let (root, cx) = settings_window_with_config(cx, config.clone());
@@ -462,6 +466,15 @@ fn hardware_decode_can_be_found_by_search_and_saved_without_changing_cache_setti
     cx.run_until_parked();
     assert!(cx.debug_bounds("硬件解码").is_some());
     click(cx, "hardware-decode-dropdown");
+    #[cfg(target_os = "macos")]
+    {
+        assert!(
+            cx.debug_bounds("hardware-decode-force-videotoolbox-copy")
+                .is_some()
+        );
+        click(cx, "hardware-decode-force-videotoolbox");
+    }
+    #[cfg(not(target_os = "macos"))]
     click(cx, "hardware-decode-force-vulkan");
     assert_eq!(root.read_with(cx, |root, _| root.change_count), 0);
     click(cx, "hardware-decode-dropdown");

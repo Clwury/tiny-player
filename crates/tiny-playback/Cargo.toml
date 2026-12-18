@@ -2,7 +2,7 @@
 name = "tiny-playback"
 version = "0.1.8-rc.6"
 edition = "2024"
-description = "FFmpeg playback engine with Vulkan and libplacebo rendering"
+description = "FFmpeg playback engine with Vulkan/libplacebo and macOS CoreVideo output"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Clwury/tiny-player"
 publish = false
@@ -21,7 +21,12 @@ tracing.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = "0.3.2"
+objc2-core-video = "0.3.2"
+
 [build-dependencies]
+cc = "1"
 bindgen = "0.72"
 pkg-config = "0.3.33"
 

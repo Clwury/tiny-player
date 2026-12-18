@@ -7,7 +7,7 @@ use crate::{RenderSize, render_host::frame_byte_len};
 /// An owned, tightly packed BGRA8 image with straight (not premultiplied) alpha.
 ///
 /// Rows run from top to bottom, with no padding. Video output is display-ready
-/// SDR; HDR/Dolby Vision conversion is performed before this boundary. The size
+/// SDR. Platforms that support HDR convert it before this boundary. The size
 /// describes the pixel buffer, which may differ from the source video size.
 /// This type intentionally does not implement `Clone`: consuming it transfers
 /// the pixel allocation to the presentation adapter without a full-frame copy.

@@ -317,7 +317,10 @@ impl VideoDecodePipeline {
             return Err(error);
         }
         let device = decoder.vulkan_device();
-        if device.is_none() && reopen_mode != HardwareDecodeMode::ForceVaapi {
+        if device.is_none()
+            && reopen_mode != HardwareDecodeMode::ForceVaapi
+            && !reopen_mode.uses_videotoolbox()
+        {
             let error = "same-hardware candidate did not expose a Vulkan decode device".to_string();
             self.hevc_same_hardware_recovery
                 .as_mut()

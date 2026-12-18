@@ -54,6 +54,7 @@ impl DoviFrameMetadata {
         self.profile5
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub fn parse_rpu(&self) -> Result<DoviRpu> {
         DoviRpu::parse_rpu(&self.rpu_payload).context("解析 Dolby Vision RPU 失败")
     }

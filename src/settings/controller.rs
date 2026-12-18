@@ -168,7 +168,9 @@ impl SettingsController {
                 if self.mode == SettingsMode::User
                     && matches!(
                         mode,
-                        HardwareDecodeMode::ForceVaapi | HardwareDecodeMode::AutoWithCopyback
+                        HardwareDecodeMode::ForceVaapi
+                            | HardwareDecodeMode::ForceVideoToolboxCopy
+                            | HardwareDecodeMode::AutoWithCopyback
                     )
                 {
                     return SettingsChange::default();

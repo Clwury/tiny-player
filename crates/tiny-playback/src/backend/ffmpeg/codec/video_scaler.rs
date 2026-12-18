@@ -1,5 +1,20 @@
 use super::*;
 
+// swscale accepts the same plane layout for legacy JPEG formats. Supply their
+// range separately so it can also change between frames with the same layout.
+#[cfg(target_os = "macos")]
+fn sdr_layout(format: ffi::AVPixelFormat) -> ffi::AVPixelFormat {
+    use ffi::AVPixelFormat::*;
+    match format {
+        AV_PIX_FMT_YUVJ420P => AV_PIX_FMT_YUV420P,
+        AV_PIX_FMT_YUVJ422P => AV_PIX_FMT_YUV422P,
+        AV_PIX_FMT_YUVJ444P => AV_PIX_FMT_YUV444P,
+        AV_PIX_FMT_YUVJ440P => AV_PIX_FMT_YUV440P,
+        AV_PIX_FMT_YUVJ411P => AV_PIX_FMT_YUV411P,
+        other => other,
+    }
+}
+
 impl VideoScaler {
     pub(in super::super) fn new_for_frame(
         frame: *const ffi::AVFrame,
@@ -17,6 +32,9 @@ impl VideoScaler {
             ffi::sws_getContext(
                 i32::try_from(size.width).map_err(|_| "视频宽度过大".to_string())?,
                 i32::try_from(size.height).map_err(|_| "视频高度过大".to_string())?,
+                #[cfg(target_os = "macos")]
+                sdr_layout(src_format),
+                #[cfg(not(target_os = "macos"))]
                 src_format,
                 i32::try_from(size.width).map_err(|_| "视频宽度过大".to_string())?,
                 i32::try_from(size.height).map_err(|_| "视频高度过大".to_string())?,
@@ -30,7 +48,47 @@ impl VideoScaler {
         if ptr.is_null() {
             return Err("FFmpeg 创建视频色彩转换器失败".to_string());
         }
-        Ok(Self { ptr, size })
+        Ok(Self {
+            ptr,
+            size,
+            src_format,
+            #[cfg(target_os = "macos")]
+            colorspace: None,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn configure_sdr(&mut self, frame: *const ffi::AVFrame) -> Result<(), String> {
+        let source = unsafe { &*frame };
+        let matrix = super::super::video::sdr_matrix(source);
+        // Preserve the legacy full-range YUVJ formats when the stream has no tag.
+        let full_range = source.color_range == ffi::AVColorRange::AVCOL_RANGE_JPEG
+            || (source.color_range == ffi::AVColorRange::AVCOL_RANGE_UNSPECIFIED
+                && sdr_layout(self.src_format) != self.src_format);
+        let range = c_int::from(full_range);
+        if self.colorspace != Some((matrix, range)) {
+            let coeffs = unsafe { ffi::sws_getCoefficients(matrix) };
+            let result = unsafe {
+                ffi::sws_setColorspaceDetails(
+                    self.ptr,
+                    coeffs,
+                    range,
+                    coeffs,
+                    1,
+                    0,
+                    1 << 16,
+                    1 << 16,
+                )
+            };
+            if result < 0 {
+                return Err(format!(
+                    "FFmpeg 配置 SDR 色彩转换失败：{}",
+                    ffmpeg_error(result)
+                ));
+            }
+            self.colorspace = Some((matrix, range));
+        }
+        Ok(())
     }
 
     pub(in super::super) fn convert(
@@ -39,9 +97,11 @@ impl VideoScaler {
         buffer_pool: &FrameBufferPool,
     ) -> std::result::Result<PooledBytes, String> {
         let size = frame_size(frame).unwrap_or(self.size);
-        if size != self.size {
-            return Err("FFmpeg 暂不支持播放中切换视频尺寸".to_string());
+        if size != self.size || unsafe { (*frame).format } != self.src_format as c_int {
+            *self = Self::new_for_frame(frame, size)?;
         }
+        #[cfg(target_os = "macos")]
+        self.configure_sdr(frame)?;
 
         let len = video_frame_len(size)?;
         let mut pixels = buffer_pool.rent(len);

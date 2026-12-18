@@ -243,6 +243,8 @@ fn frame_transfer_preserves_allocation_and_seek_discards_queued_frames() {
         .unwrap()
     {
         PresentedFrame::Bgra(frame) => frame,
+        #[cfg(target_os = "macos")]
+        PresentedFrame::CoreVideo(_) => panic!("unexpected CoreVideo surface"),
         #[cfg(target_os = "linux")]
         PresentedFrame::DmaBuf(_) => panic!("unexpected external texture"),
         #[cfg(target_os = "windows")]
