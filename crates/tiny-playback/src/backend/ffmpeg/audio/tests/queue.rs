@@ -398,6 +398,29 @@ fn audio_ring_buffer_reuses_fixed_capacity_and_wraps() {
 }
 
 #[test]
+fn shutdown_wakes_worker_entering_wait_after_its_last_check() {
+    let control = Arc::new(FfmpegControl::new(PlaybackSessionId(1)));
+    let queue = Arc::new(AudioQueueShared::new(control));
+    // Hold the same lock as pop() between checking the flag and waiting.
+    let state = queue.state.lock().unwrap();
+    assert!(!queue.shutdown.load(Ordering::Acquire));
+    let closer = Arc::clone(&queue);
+    let closing = std::thread::spawn(move || closer.shutdown());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !queue.shutdown.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "shutdown did not start");
+        std::thread::yield_now();
+    }
+    let (state, timeout) = queue
+        .ready
+        .wait_timeout(state, Duration::from_secs(5))
+        .unwrap();
+    drop(state);
+    closing.join().unwrap();
+    assert!(!timeout.timed_out(), "missed the shutdown notification");
+}
+
+#[test]
 fn stopped_audio_queue_does_not_pull_until_activated() {
     let control = Arc::new(FfmpegControl::new(PlaybackSessionId(1)));
     let timeline = Arc::new(AudioTimelineState::new(false));

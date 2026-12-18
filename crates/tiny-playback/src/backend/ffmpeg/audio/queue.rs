@@ -384,6 +384,10 @@ impl AudioQueueShared {
 
     pub(in crate::backend::ffmpeg::audio) fn shutdown(&self) {
         self.shutdown.store(true, Ordering::Release);
+        // A worker can still hold state after checking shutdown in pop().
+        // Synchronize with its transition into Condvar::wait so that the
+        // last notification cannot be lost before AudioOutput joins it.
+        drop(self.state.lock());
         self.ready.notify_all();
     }
 
