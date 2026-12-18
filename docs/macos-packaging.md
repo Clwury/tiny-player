@@ -1,0 +1,77 @@
+# macOS 打包与发布
+
+[本地脚本](../scripts/package-macos.sh)和 [GitHub Actions](../.github/workflows/macos.yml) 共用构建、重定位、签名与解包检查。参考了 [Plays 的 macOS 打包脚本](https://github.com/velocityzen/Plays/blob/53d9fc03893450581636c7f1838af57b135fb8bf/script/bundle-macos)和[签名流程](https://github.com/velocityzen/Plays/blob/53d9fc03893450581636c7f1838af57b135fb8bf/script/sign-macos)。
+
+## 构建 arm64 ZIP
+
+在 Apple Silicon Mac 上安装 Xcode Command Line Tools、Rust 1.100 或更新版本、Python 3.11 或更新版本、pkg-config。在项目根目录运行以下命令。
+
+```sh
+bash scripts/package-macos.sh
+(cd dist && shasum -a 256 -c tiny-player-*-macos-arm64.zip.sha256)
+```
+
+脚本从根目录 `Cargo.toml` 读取版本。产物为 `dist/tiny-player-<version>-macos-arm64.zip` 和同名 `.sha256`。解压后将整个 `Tiny Player.app` 移至“应用程序”。最低系统版本配置为 macOS 13.0。本地仅验证了 Apple Silicon。脚本按本机架构构建，CI 仅发布 arm64。
+
+应用标识为 `dev.tiny-player.TinyPlayer`。Info.plist 使用三段数字版本，保留带预发布后缀的 `TinyPlayerVersion`，构建号取 `GITHUB_RUN_NUMBER`，本机默认为 1。已有的用户配置与缓存路径不变。
+
+### 独立的 FFmpeg
+
+[构建脚本](../packaging/macos/build-ffmpeg.sh)下载 [FFmpeg 9.1 源码](https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz)，核对脚本中固定的 SHA-256，再构建动态库。禁用自动探测、Vulkan、命令行程序、编码器和封装器。配置检查覆盖 H.264 与 HEVC VideoToolbox 硬解、HTTPS 和音频变速。该版本单独固定，与 Linux 和 Windows 的动态版本解析独立。
+
+下载缓存位于 `target/ffmpeg-9.1.tar.xz`，SDK 位于 `target/macos-ffmpeg`，Cargo 输出位于 `target/macos-cargo`。可用 `BUILD_JOBS` 控制 FFmpeg 的并发数。SDK 含安装目录的绝对路径，把仓库移到其他路径后，请先移走旧的 `target/macos-ffmpeg` 和 `target/macos-cargo` 再重建。首次下载和 Cargo 依赖准备完成后，可以设置 `CARGO_NET_OFFLINE=true` 离线打包。
+
+要用相同的 SDK 跑测试，在同一 shell 中执行以下命令。硬件与真实窗口验证另见[视频输出与 HDR](gpui-video-macos.md#验证)。
+
+```sh
+bash packaging/macos/build-ffmpeg.sh
+source packaging/macos/env.sh
+cargo check --workspace --locked --all-targets
+cargo test --workspace --locked
+cargo clippy --workspace --locked --all-targets -- -D warnings
+python3 -B -m unittest discover -s packaging/macos -p 'test_*.py' -v
+```
+
+### 应用包检查
+
+[组装脚本](../packaging/macos/bundle.py)从主程序递归收集动态库，只接受系统路径和本项目 SDK 的六个 FFmpeg 库。主程序经 `@executable_path/../Frameworks` 加载库，库之间使用 `@loader_path`。检查包括库清单、架构、安装名、最低系统版本、RPATH 和签名。遇到意外的 Homebrew 或 Vulkan 链接时任务失败。
+
+`Contents/Resources` 包含资源文件、图标、构建信息与许可材料。脚本先签动态库，再签应用，最后压缩并解包到带空格和中文的目录。解包后再次检查依赖与签名，使用最小环境运行 `--check-bundle` 验证图标、播放资源与 FFmpeg 初始化。该命令不打开窗口或读取用户账号。
+
+```sh
+codesign --verify --strict --deep --verbose=2 "/Applications/Tiny Player.app"
+"/Applications/Tiny Player.app/Contents/MacOS/tiny-player" --check-bundle
+```
+
+## Developer ID 签名和 Apple 公证
+
+默认使用 ad-hoc 临时签名，适合本地验证。下载后的临时签名包可能被 Gatekeeper 阻止。正式分发前请准备 Developer ID Application 证书、包含 `notarytool` 和 `stapler` 的 Xcode 工具以及预先保存在钥匙串的公证凭据。
+
+- `TINY_MACOS_SIGN_IDENTITY` 指定签名身份。配置后启用 hardened runtime 和时间戳。
+- `TINY_MACOS_NOTARY_PROFILE` 指定钥匙串里的 `notarytool` 配置。设置它会将签名包提交给 Apple 并等待结果。仅在接受后装订与验证票据、执行 Gatekeeper 检查并创建最终 ZIP。
+- `TINY_MACOS_KEYCHAIN` 可选，指定包含上述身份和配置的钥匙串。
+
+已准备好凭据且要提交公证时运行以下命令。
+
+```sh
+TINY_MACOS_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)' \
+TINY_MACOS_NOTARY_PROFILE='tiny-player' \
+bash scripts/package-macos.sh
+```
+
+## CI 与发布
+
+`dev` 推送、PR 和手动运行会在 [GitHub 托管的 macOS 15 arm64 运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)上构建和验证临时签名包，上传 `release-macos`。有 Xcode Metal 工具链时，CI 还会离线编译应用内嵌的着色器。普通 CI 不运行依赖物理 GPU、图形会话和音频设备的忽略用例。合并重要渲染改动前可在本机运行上方链接里的硬件与窗口测试。
+
+[发布工作流](../.github/workflows/release.yml)复用该任务。仅在 `master` 的发布步骤向[签名脚本](../packaging/macos/sign-ci.sh)提供以下 GitHub Actions Secrets。请勿将证书或密钥文件提交至仓库。
+
+| Secret | 内容 |
+| --- | --- |
+| `MACOS_CERTIFICATE_P12_BASE64` | 包含 Developer ID 证书及私钥的 PKCS#12 文件的 Base64 |
+| `MACOS_CERTIFICATE_PASSWORD` | 该文件的密码 |
+| `MACOS_SIGN_IDENTITY` | Developer ID Application 签名身份 |
+| `MACOS_NOTARY_KEY_BASE64` | App Store Connect 团队 API 私钥文件的 Base64 |
+| `MACOS_NOTARY_KEY_ID` | 密钥 ID |
+| `MACOS_NOTARY_ISSUER` | 签发者 ID |
+
+全未设置时保留临时签名，并在发布说明中标明。部分设置、签名失败、公证未通过或验证失败均会阻止该次发布。凭据完整时，任务创建临时钥匙串，重新组装应用并签名、公证，结束时清理临时目录和钥匙串。最终发布任务要求 Linux、Windows 和 macOS 全部成功，校验各包 SHA-256 后沿用原有的标签和 GitHub Release 流程。

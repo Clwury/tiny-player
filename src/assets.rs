@@ -25,6 +25,16 @@ impl ProjectAssets {
         executable: Option<&Path>,
         manifest_dir: &str,
     ) -> Self {
+        // An application bundle owns its resources even when it is moved
+        // to a different volume or launched with a different working directory.
+        if let Some(macos) = executable.and_then(Path::parent)
+            && macos.ends_with("Contents/MacOS")
+            && let Some(contents) = macos.parent()
+        {
+            return Self {
+                base: contents.join("Resources/assets"),
+            };
+        }
         let base = installed_asset_dir
             .map(PathBuf::from)
             .or_else(|| {
@@ -68,6 +78,20 @@ impl AssetSource for ProjectAssets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moved_app_bundle_uses_its_own_resources() {
+        let root = tempfile::tempdir().unwrap();
+        let contents = root.path().join("移动后/Tiny Player.app/Contents");
+        fs::create_dir_all(contents.join("Resources/assets")).unwrap();
+        fs::write(contents.join("Resources/assets/test"), b"local").unwrap();
+        let assets = ProjectAssets::from_roots(
+            Some("/other"),
+            Some(&contents.join("MacOS/tiny-player")),
+            "/checkout",
+        );
+        assert_eq!(assets.load("test").unwrap().unwrap().as_ref(), b"local");
+    }
 
     #[test]
     fn source_build_uses_manifest_assets() {

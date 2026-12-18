@@ -3,6 +3,8 @@ mod cache_save;
 mod dialogs;
 mod intent;
 mod item_counts;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
 mod notification;
 mod render;
 mod resize;

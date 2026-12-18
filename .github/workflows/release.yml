@@ -219,10 +219,23 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+  macos:
+    needs: checks
+    uses: ./.github/workflows/macos.yml
+    with:
+      release: ${{ github.ref == 'refs/heads/master' }}
+    secrets:
+      MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+      MACOS_NOTARY_KEY_BASE64: ${{ secrets.MACOS_NOTARY_KEY_BASE64 }}
+      MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+      MACOS_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+
   release:
     name: Publish complete release
     if: github.ref == 'refs/heads/master'
-    needs: [checks, linux, windows]
+    needs: [checks, linux, windows, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -235,6 +248,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ needs.checks.outputs.tag }}
       RELEASE_VERSION: ${{ needs.checks.outputs.version }}
+      MACOS_SIGNATURE: ${{ needs.macos.outputs.signature }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -244,7 +258,7 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
-      - name: Verify both packages and publish
+      - name: Verify all packages and publish
         working-directory: dist
         run: |
           assets=(
@@ -256,6 +270,8 @@ jobs:
             "tiny-player-$RELEASE_VERSION-linux-x86_64.AppImage.zsync"
             "tiny-player-$RELEASE_VERSION-windows-x86_64.zip"
             "tiny-player-$RELEASE_VERSION-windows-x86_64.zip.sha256"
+            "tiny-player-$RELEASE_VERSION-macos-arm64.zip"
+            "tiny-player-$RELEASE_VERSION-macos-arm64.zip.sha256"
           )
           for asset in "${assets[@]}"; do test -s "$asset"; done
           python3 -B ../packaging/linux/appimage.py --verify-zsync \
@@ -263,7 +279,8 @@ jobs:
           sha256sum --check --strict \
             "tiny-player-$RELEASE_VERSION-linux-x86_64.tar.gz.sha256" \
             "tiny-player-$RELEASE_VERSION-linux-x86_64.AppImage.sha256" \
-            "tiny-player-$RELEASE_VERSION-windows-x86_64.zip.sha256"
+            "tiny-player-$RELEASE_VERSION-windows-x86_64.zip.sha256" \
+            "tiny-player-$RELEASE_VERSION-macos-arm64.zip.sha256"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           Linux: x86_64 GNU/Linux, glibc 2.39 or newer; extract the entire tar.gz or chmod +x the AppImage and run it.
           Without FUSE, run the AppImage with --appimage-extract-and-run. The static runtime needs no libfuse2, but normal mounting still needs FUSE.
@@ -271,8 +288,10 @@ jobs:
           AppImage updates: close the app and replace the file; settings and caches are shared with the tar.gz package. No automatic menu installation or updates, or double-click support, are guaranteed.
           AppImage update information and the matching .zsync file are included for external AppImageUpdate tools.
           Windows: Windows 10 22H2 / Windows 11 x64; extract the entire ZIP and run tiny-player.exe.
+          macOS 13 or newer on Apple Silicon. Extract Tiny Player.app and move it to Applications.
+          macOS signature is $MACOS_SIGNATURE. Gatekeeper may block ad-hoc builds.
 
-          Built from commit $GITHUB_SHA. Linux and Windows packages include their native dependencies, assets and build metadata.
+          Built from commit $GITHUB_SHA. Packages include their native dependencies, assets and build metadata.
           SHA256 checksum files are attached.
           EOF
           gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" \

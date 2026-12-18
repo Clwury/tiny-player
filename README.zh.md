@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-Tiny Player 是使用 Rust 和 GPUI 构建的原生 Emby 桌面客户端，支持 Linux、Windows 和 macOS。播放器使用 FFmpeg 解码，Linux 和 Windows 通过 Vulkan 与 libplacebo 渲染，macOS 使用 GPUI Metal 显示 SDR 视频。
+Tiny Player 是使用 Rust 和 GPUI 构建的原生 Emby 桌面客户端，支持 Linux、Windows 和 macOS。播放器使用 FFmpeg 解码，Linux 和 Windows 通过 Vulkan 与 libplacebo 渲染，macOS 使用 GPUI Metal 显示 SDR 与 HDR 视频。
 
 ## 功能
 
@@ -10,11 +10,11 @@ Tiny Player 是使用 Rust 和 GPUI 构建的原生 Emby 桌面客户端，支�
 - **媒体库浏览**：电影与剧集海报、搜索、收藏、继续观看，以及季和单集选择。
 - **影片详情**：展示影片 Logo、简介、评分、时长、上映日期、分辨率与动态范围信息。
 - **播放与选轨**：选择视频版本、音轨和字幕，设置语言偏好，同步播放进度。
-- **视频处理**：全平台软件解码、macOS VideoToolbox、Linux VA-API，以及 Linux 和 Windows 的 Vulkan 硬解与 HDR 色调映射；硬解能力取决于显卡、驱动和视频编码。
+- **视频处理** 支持全平台软件解码、macOS VideoToolbox 与 Metal EDR、Linux VA-API，以及 Linux 和 Windows 的 Vulkan 硬解与 HDR 色调映射。硬解能力取决于显卡、驱动和视频编码。
 - **播放体验**：全屏、倍速、字幕大小和位置调整、播放信息面板，以及可配置的内存和磁盘缓存。
 - **字幕外观**：文字字幕的颜色、描边开关与背景预设，并记住字幕大小和垂直位置；位图字幕保留原始样式，仅应用大小、位置与时序。
 - **手柄播放快捷操作**：标准手柄按键支持暂停、跳转、音量、倍速、字幕大小和位置调整以及返回详情。
-- **播放时保持唤醒**：Linux 和 Windows 播放视频时自动请求禁止自动锁屏、屏幕节能与睡眠；暂停、缓冲导致暂停、播放结束或关闭播放器时自动释放请求。
+- **播放时保持唤醒** 播放视频时请求阻止系统空闲和显示器休眠。暂停、因缓冲暂停、播放结束或关闭播放器时释放请求。
 
 ## 应用截图
 
@@ -29,7 +29,7 @@ Tiny Player 是使用 Rust 和 GPUI 构建的原生 Emby 桌面客户端，支�
 | Linux 预编译包 | x86_64 GNU/Linux，glibc 2.39 或更新版本，Wayland 或 X11 桌面会话 |
 | Windows 便携包 | Windows 10 22H2 / Windows 11 x64，支持 Direct3D 11 的显卡与驱动 |
 | Linux 和 Windows 视频处理 | 软件解码和硬件解码都需要 Vulkan 驱动 |
-| macOS 源码构建 | 支持 Metal 的 Mac，已在 Apple Silicon 上验证 SDR 播放，无需 Vulkan 或 libplacebo |
+| macOS 应用包 | Apple Silicon，macOS 13 或更新版本。包内自带 FFmpeg，无需 Vulkan 或 libplacebo |
 
 Linux 包还需要与 Ubuntu 24.04 或更新版本兼容的宿主 `libva.so.2`、`libva-drm.so.2` 和 `libdrm.so.2`。需要对应系统驱动和设备访问权限；可用 `TINY_VAAPI_DEVICE=/dev/dri/renderD128` 指定设备。用户设置的“自动”在 Linux NVIDIA 上按 Vulkan → VA-API 映射 Vulkan → 软件解码尝试，其他 Linux GPU 交换前两项；Windows 保持 Vulkan → 软件解码。开发设置保留“强制 VA-API（回传内存）”，其“自动”也在软解之前保留回传候选；环境变量 `TINY_HWDEC=vaapi` 和 `auto-copy` 分别选择这两种开发模式。详见[解码设置](docs/settings.md)和[真机验证](docs/playback-engine.md)。
 性能路径选择“强制 VA-API（映射 Vulkan）”，或设置 `TINY_HWDEC=vaapi-vulkan`，通过 DMA-BUF 直接映射 NV12/P010 GPU 帧，省去解码 YUV 帧的 CPU 回传与上传。需要驱动支持 Vulkan 外部内存、DRM modifier 和同步；强制模式失败明确报错，可在开发设置切回回传模式。
@@ -126,7 +126,11 @@ AppImage 内嵌 GitHub Release 更新信息，并提供同名 `.zsync`，供外�
 
 脚本准备原生依赖并生成 `dist/` 下的应用目录与 ZIP。详细环境准备、离线构建与检查方法见 [Windows 打包说明](docs/windows-packaging.md)。
 
-### macOS 源码构建
+### macOS 应用包与源码构建
+
+解压 `tiny-player-<version>-macos-arm64.zip`，将 `Tiny Player.app` 移至“应用程序”。下载时请核对同名 SHA-256 文件和发布说明里的签名状态。临时签名包未经 Apple 公证，系统可能阻止打开。
+
+按 `⌘,` 打开设置，按 `⌃⌘F` 切换全屏。关闭最后一个窗口后，点按 Dock 图标可重新打开主窗口。
 
 准备 Rust 1.100 或以上版本、Xcode Command Line Tools、pkg-config 和带 VideoToolbox 的 FFmpeg 8.1 或 9.x。可使用 Homebrew 安装原生依赖。
 
@@ -135,14 +139,16 @@ brew install pkgconf ffmpeg
 cargo run --locked --bin tiny-player
 ```
 
-默认先尝试 VideoToolbox，失败后回退软件解码。可用 `TINY_HWDEC=off` 和 `TINY_HWDEC=videotoolbox` 分别验证。当前支持 SDR，PQ、HLG 和 Dolby Vision Profile 5 需选择兼容片源。详见 [macOS 播放与验证](docs/gpui-video-macos.md)。
+默认先尝试 VideoToolbox，失败后回退软件解码。Metal 原生采样 8 位和 10 位双平面视频，支持 HDR10、HLG 与 Dolby Vision Profile 5。支持 EDR 的屏幕可显示更亮的高光，其他屏幕使用 SDR 色调映射。Profile 7/8 使用兼容基础层，不合成 FEL。详见 [macOS 播放与验证](docs/gpui-video-macos.md)。
+
+运行 `bash scripts/package-macos.sh` 可在 `dist/` 生成应用包和校验文件。依赖、签名、公证和 CI 详见 [macOS 打包说明](docs/macos-packaging.md)。
 
 ### 从源码运行
 
-工作空间包含根包 `tiny-player` 应用和 [`tiny-playback` 播放引擎](crates/tiny-playback)。
+工作空间包含根包 `tiny-player` 应用、[`tiny-playback` 播放引擎](crates/tiny-playback) 和 [`tiny-video-color` 色彩模块](crates/video-color)。
 引擎不依赖 GPUI，通过普通 Rust 类型输出视频与字幕像素；GPUI 图像适配留在应用中。
 播放页面与 Emby 集成保留在应用中，模块归属与构建细节见[播放引擎边界](docs/playback-engine.md)。
-运行 `cargo test --workspace --locked` 测试两个 crate，或使用
+运行 `cargo test --workspace --locked` 测试整个工作空间，或使用
 `cargo test -p tiny-playback --locked` 单独测试引擎。
 Linux 的完整测试需要 `dbus-daemon`；播放抑制测试会启动隔离的测试总线和模拟 Wayland 服务，无需真实桌面会话。
 
