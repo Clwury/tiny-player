@@ -6,14 +6,14 @@ use gpui::{
 use crate::{
     settings::view::{SettingsChanged, SettingsDialogMode, SettingsDialogState},
     theme,
-    ui::titlebar::app_titlebar,
+    ui::titlebar::window_titlebar,
 };
 
 use super::{
     TinyApp, app_window_options,
     window::{
         WindowCornersExt, WindowFrameColors, sync_window_decorations, window_corner_radii,
-        window_frame, window_has_rounded_corners, window_uses_system_decorations,
+        window_frame, window_has_rounded_corners,
     },
 };
 
@@ -128,7 +128,6 @@ impl Render for SettingsWindow {
         let theme = theme::get(cx);
         let rounded_window = window_has_rounded_corners(window);
         let corners = window_corner_radii(window, cx);
-        let system_decorations = window_uses_system_decorations(window);
         let content = div()
             .relative()
             .size_full()
@@ -140,12 +139,8 @@ impl Render for SettingsWindow {
                     .flex()
                     .flex_col()
                     .size_full()
-                    .when(!system_decorations, |this| {
-                        this.child(
-                            div()
-                                .flex_none()
-                                .child(app_titlebar(window, cx, title.clone())),
-                        )
+                    .when_some(window_titlebar(window, cx, title), |this, titlebar| {
+                        this.child(div().flex_none().child(titlebar))
                     })
                     .child(div().flex_1().min_h_0().child(self.settings.clone())),
             );

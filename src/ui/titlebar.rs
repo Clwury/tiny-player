@@ -9,9 +9,54 @@ use gpui::svg;
 #[cfg(target_os = "windows")]
 use gpui::{rgb, white};
 
-use crate::{app::window_corner_radii, app_metadata::APP_ICON_ASSET_PATH, theme};
+use crate::{
+    app::{window_corner_radii, window_uses_system_decorations},
+    app_metadata::APP_ICON_ASSET_PATH,
+    theme,
+};
 
 pub(crate) const APP_TITLEBAR_HEIGHT_PX: f32 = 35.0;
+
+pub(crate) fn window_titlebar(
+    window: &Window,
+    cx: &App,
+    title: SharedString,
+) -> Option<gpui::AnyElement> {
+    if cfg!(target_os = "macos") {
+        return (!window.is_fullscreen()).then(|| macos_titlebar(cx, title).into_any_element());
+    }
+    (!window_uses_system_decorations(window))
+        .then(|| app_titlebar(window, cx, title).into_any_element())
+}
+
+fn macos_titlebar(cx: &App, title: SharedString) -> impl IntoElement {
+    let theme = theme::get(cx);
+    // Match the space reserved for the traffic lights on both sides so the
+    // title stays on the window's centerline even when it needs truncation.
+    div()
+        .debug_selector(|| "macos-titlebar".into())
+        .flex()
+        .w_full()
+        .h(px(APP_TITLEBAR_HEIGHT_PX))
+        .px(px(88.0))
+        .items_center()
+        .justify_center()
+        .bg(theme.title_bar)
+        .border_b_1()
+        .border_color(theme.title_bar_border)
+        .child(
+            div()
+                .debug_selector(|| "macos-window-title".into())
+                .min_w_0()
+                .max_w_full()
+                .truncate()
+                .text_center()
+                .text_size(px(13.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child(title),
+        )
+}
 
 pub fn app_titlebar(window: &Window, cx: &App, title: SharedString) -> impl IntoElement {
     let theme = theme::get(cx);
@@ -373,6 +418,27 @@ mod tests {
 
     use super::*;
     use gpui::{Context, Modifiers, Render, TestAppContext, point};
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn macos_titlebar_keeps_long_titles_clear_of_traffic_lights(cx: &mut TestAppContext) {
+        struct LongTitle;
+
+        impl Render for LongTitle {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                macos_titlebar(cx, "超长影片标题 · Tiny Player ".repeat(30).into())
+            }
+        }
+
+        cx.update(theme::init);
+        let (_, cx) = cx.add_window_view(|_, _| LongTitle);
+        cx.simulate_resize(gpui::size(px(900.0), px(600.0)));
+        cx.run_until_parked();
+        let title = cx.debug_bounds("macos-window-title").unwrap();
+        assert_eq!(title.left(), px(88.0));
+        assert_eq!(title.right(), px(900.0 - 88.0));
+        assert!(title.size.height < px(APP_TITLEBAR_HEIGHT_PX));
+    }
 
     struct ControlWindow {
         enabled: bool,

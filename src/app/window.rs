@@ -22,7 +22,7 @@ pub(super) mod windows;
 const WINDOW_BORDER_WIDTH: Pixels = px(1.0);
 
 /// Linux can fall back to system decorations even when we requested Client.
-/// macOS uses the native titlebar and traffic lights, including in the player.
+/// AppKit owns the macOS window frame, dragging and traffic lights.
 pub(crate) fn window_uses_system_decorations(window: &Window) -> bool {
     cfg!(target_os = "macos")
         || (cfg!(target_os = "linux") && matches!(window.window_decorations(), Decorations::Server))
@@ -347,8 +347,10 @@ pub(crate) fn app_window_options(
         },
         titlebar: Some(TitlebarOptions {
             title: Some(title),
-            appears_transparent: !cfg!(target_os = "macos"),
-            traffic_light_position: None,
+            // Keep the native title for AppKit and accessibility. GPUI draws
+            // the visible text because AppKit can left-align it beside the buttons.
+            appears_transparent: true,
+            traffic_light_position: cfg!(target_os = "macos").then(|| point(px(12.0), px(10.0))),
         }),
         app_id: Some(APP_ID.to_string()),
         ..Default::default()
@@ -494,7 +496,12 @@ mod tests {
         assert_eq!(options.window_bounds, Some(WindowBounds::Windowed(bounds)));
         let titlebar = options.titlebar.unwrap();
         assert_eq!(titlebar.title.as_deref(), Some(APP_NAME));
-        assert_eq!(titlebar.appears_transparent, !cfg!(target_os = "macos"));
+        assert!(titlebar.appears_transparent);
+        assert_eq!(
+            titlebar.traffic_light_position.is_some(),
+            cfg!(target_os = "macos")
+        );
+        assert!(!options.app_owns_titlebar_drag);
         if cfg!(any(target_os = "windows", target_os = "macos")) {
             assert_eq!(options.window_decorations, Some(WindowDecorations::Server));
             assert_eq!(
@@ -573,8 +580,9 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn main_and_settings_window_borders_follow_theme_and_fullscreen_state(cx: &mut TestAppContext) {
+    fn main_and_settings_windows(
+        cx: &mut TestAppContext,
+    ) -> (&mut VisualTestContext, VisualTestContext) {
         cx.update(theme::init);
         let (app, main_cx) = cx.add_window_view(|_, cx| {
             let mut app = TinyApp::new(ServerCache::empty(), None, cx);
@@ -584,7 +592,40 @@ mod tests {
         app.update(main_cx, |app, cx| app.open_settings_window(cx));
         main_cx.run_until_parked();
         let settings = app.read_with(main_cx, |app, _| app.settings_window.unwrap());
-        let mut settings_cx = VisualTestContext::from_window(settings.into(), &main_cx.cx);
+        let settings_cx = VisualTestContext::from_window(settings.into(), &main_cx.cx);
+        (main_cx, settings_cx)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn macos_titlebar_centers_main_and_settings_titles_outside_fullscreen(cx: &mut TestAppContext) {
+        let (main_cx, mut settings_cx) = main_and_settings_windows(cx);
+        for cx in [main_cx, &mut settings_cx] {
+            for width in [900.0, 1101.0, 1280.0] {
+                cx.simulate_resize(size(px(width), px(680.0)));
+                cx.run_until_parked();
+                let title = cx.debug_bounds("macos-window-title").unwrap();
+                assert!(title.size.width > px(0.0) && title.size.width < px(200.0));
+                assert!(
+                    (title.center().x - px(width / 2.0)).abs() <= px(0.5),
+                    "{title:?}"
+                );
+                assert!(cx.debug_bounds("window-control-close").is_none());
+                for fullscreen in [true, false] {
+                    cx.update(|window, _| {
+                        window.toggle_fullscreen();
+                        window.refresh();
+                    });
+                    cx.run_until_parked();
+                    assert_eq!(cx.debug_bounds("macos-titlebar").is_none(), fullscreen);
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn main_and_settings_window_borders_follow_theme_and_fullscreen_state(cx: &mut TestAppContext) {
+        let (main_cx, mut settings_cx) = main_and_settings_windows(cx);
         for cx in [main_cx, &mut settings_cx] {
             for selection in ColorTheme::ALL {
                 cx.update(|_, cx| theme::set(selection, cx));

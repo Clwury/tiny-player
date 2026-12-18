@@ -6,7 +6,7 @@ use gpui::{
 use crate::{
     server::view::{self as server_view, ServerGridProps},
     theme,
-    ui::titlebar::app_titlebar,
+    ui::titlebar::window_titlebar,
 };
 
 use super::{
@@ -14,7 +14,7 @@ use super::{
     shell::AppRoute,
     window::{
         WindowCornersExt, WindowFrameColors, sync_window_decorations, window_corner_radii,
-        window_frame, window_has_rounded_corners, window_uses_system_decorations,
+        window_frame, window_has_rounded_corners,
     },
 };
 
@@ -120,17 +120,20 @@ impl Render for TinyApp {
         let title = self.title(cx);
         sync_window_decorations(window, title.clone(), cx);
         let theme = theme::get(cx);
-        let system_decorations = window_uses_system_decorations(window);
-        let playback_fullscreen =
-            window.is_fullscreen() && matches!(self.shell.route(), AppRoute::Playback(_));
-        let background = if matches!(self.shell.route(), AppRoute::Playback(_)) {
+        let playing = matches!(self.shell.route(), AppRoute::Playback(_));
+        let titlebar = if playing && window.is_fullscreen() {
+            None
+        } else {
+            window_titlebar(window, cx, title)
+        };
+        let background = if playing {
             gpui::black()
         } else {
             theme.background
         };
         let frame_colors = WindowFrameColors {
             background,
-            top: if !playback_fullscreen && !system_decorations {
+            top: if titlebar.is_some() {
                 theme.title_bar
             } else {
                 background
@@ -164,15 +167,16 @@ impl Render for TinyApp {
                     .when(rounded_window, |this| {
                         this.rounded_window_corners(corners).overflow_hidden()
                     })
-                    .when(!playback_fullscreen && !system_decorations, |this| {
+                    .when_some(titlebar, |this, titlebar| {
                         this.child(
                             div()
+                                .flex_none()
                                 .on_mouse_down(MouseButton::Left, close_menu)
                                 .on_mouse_down(
                                     MouseButton::Right,
                                     cx.listener(Self::close_server_menu),
                                 )
-                                .child(app_titlebar(window, cx, title)),
+                                .child(titlebar),
                         )
                     })
                     .child(self.render_content(cx)),
