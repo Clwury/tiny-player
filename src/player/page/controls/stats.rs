@@ -255,6 +255,12 @@ pub(super) fn playback_display_detail_section(
         ));
         #[cfg(target_os = "macos")]
         {
+            if let Some(signal) = stats.last_signal {
+                rows.push(PlaybackDetailRow::new(
+                    "Video Signal",
+                    format!("{signal}, {} native frames", stats.native_frames),
+                ));
+            }
             rows.push(PlaybackDetailRow::new(
                 "VT Copyback",
                 format!(

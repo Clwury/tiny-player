@@ -1,12 +1,13 @@
 # 应用与播放引擎
 
-工作空间只有两个 crate，依赖方向为 `tiny-player` → `tiny-playback`。
-根目录保留应用包、资源与打包入口，两个包共用根目录的 `Cargo.lock` 和 `target/`。
+应用依赖 `tiny-playback`。macOS 引擎和 GPUI 通过无窗口依赖的 `tiny-video-color` 共享帧色彩参数。
+根目录保留应用包、资源与打包入口，各包共用根目录的 `Cargo.lock` 和 `target/`。
 
 | 所属包 | 模块与职责 |
 | --- | --- |
 | `tiny-player` | 窗口、主题、主页、设置、Emby、播放页面、剧集队列、会话上报和偏好持久化 |
 | `tiny-playback` | FFmpeg 解码、HTTP 与 demux 缓存、音频、时钟与调度、Vulkan/libplacebo 和 CoreVideo 输出 |
+| `tiny-video-color` | 帧色彩参数、Dolby Vision 重塑、Metal 着色器常量布局和 CPU 参考实现 |
 
 应用的 `src/player.rs` 保留页面接口，并转导出常用引擎类型。
 `src/media/tracks.rs` 通过应用内扩展 trait 将 Emby 媒体流转换为引擎轨道；
@@ -82,7 +83,7 @@ cargo run -p tiny-playback --locked --example headless -- /path/to/video.avi
 | Windows | Vulkan → 软件解码 |
 | macOS | VideoToolbox → 软件解码 |
 
-[macOS SDR 播放](gpui-video-macos.md)支持 `TINY_HWDEC=videotoolbox` 和 `videotoolbox-copy`。开发 Auto 在软件解码前增加 VideoToolbox 回传。软件解码直接使用 swscale 输出 BGRA。下文的 Vulkan 与 VA-API 说明适用于 Linux 或 Windows。
+[macOS Metal 播放](gpui-video-macos.md)支持 `TINY_HWDEC=videotoolbox` 和 `videotoolbox-copy`。开发 Auto 在软件解码前增加 VideoToolbox 回传。软件解码的 SDR 视频由 swscale 输出 BGRA，HDR 视频在窗口上传 P010，headless 输出经色调映射的 BGRA。下文的 Vulkan 与 VA-API 说明适用于 Linux 或 Windows。
 
 开发设置的“自动”使用 `AutoWithCopyback`（配置值 `auto_with_copyback`），在 Linux
 软件解码候选之前保留 VA-API 回传内存。普通 Auto 不尝试回传内存。两种策略均随偏好保存，
@@ -272,7 +273,7 @@ Linux 可使用 [DMA-BUF 离屏测试](gpui-video-dmabuf.md#验证) 对照输出
 
 ## 图像与应用适配
 
-窗口使用 `VideoPresenter::render_frame` 和 `VideoDestination`。返回的 `PresentedFrame` 可以是 BGRA 图像、Linux DMA-BUF 帧或 Windows 共享纹理帧。
+窗口使用 `VideoPresenter::render_frame` 和 `VideoDestination`。返回的 `PresentedFrame` 可以是 BGRA 图像、macOS CoreVideo 表面、Linux DMA-BUF 帧或 Windows 共享纹理帧。
 [播放页](../src/player/page/render.rs)在逻辑视口中按片源宽高比排除黑边，再按 GPUI 绘制图像时的规则把画面四边对齐到设备像素。输出请求的宽高各自不超过片源尺寸。150% 缩放下，占满 2560 × 1440 逻辑视口的 4K 片源请求 3840 × 2160，1080p 片源请求 1920 × 1080。窗口跨屏时按当前缩放系数重新计算。Linux DMA-BUF 在切屏过渡和持续过载时可以临时使用较小的纹理，字幕和控件仍按窗口布局绘制。
 [Linux 适配器](../src/player/image_resources/dmabuf.rs) 将引擎导出的 DMA-BUF 和时间线 FD 导入 GPUI。
 [Windows 适配器](../src/player/image_resources/win32.rs) 由 GPUI 分配 D3D11 纹理和栅栏，再由引擎将两枚 NT 句柄导入 Vulkan。

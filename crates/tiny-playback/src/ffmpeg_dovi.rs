@@ -201,5 +201,36 @@ fn read_unaligned_at<T: Copy>(bytes: &[u8], offset: usize) -> Option<T> {
     Some(unsafe { ptr::read_unaligned(bytes.as_ptr().add(offset).cast::<T>()) })
 }
 
+/// Static HDR10 peak. MaxCLL describes the program, while mastering
+/// luminance describes the monitor and is only a fallback.
+#[cfg(target_os = "macos")]
+pub(crate) fn hdr_peak(frame: &ffmpeg_ffi::AVFrame) -> Option<f32> {
+    use ffmpeg_ffi::AVFrameSideDataType::*;
+    fn data<T: Copy>(
+        frame: &ffmpeg_ffi::AVFrame,
+        kind: ffmpeg_ffi::AVFrameSideDataType,
+    ) -> Option<T> {
+        // SAFETY: private callers specify the C type corresponding to kind.
+        let side = unsafe { ffmpeg_ffi::av_frame_get_side_data(frame, kind).as_ref()? };
+        if side.size < mem::size_of::<T>() || side.data.is_null() {
+            return None;
+        }
+        Some(unsafe { side.data.cast::<T>().read_unaligned() })
+    }
+    let valid = |v: &f32| (1.0..=10000.0).contains(v);
+    data::<bindings::AVContentLightMetadata>(frame, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL)
+        .map(|m| m.MaxCLL as f32)
+        .filter(valid)
+        .or_else(|| {
+            let m = data::<bindings::AVMasteringDisplayMetadata>(
+                frame,
+                AV_FRAME_DATA_MASTERING_DISPLAY_METADATA,
+            )?;
+            (m.has_luminance != 0 && m.max_luminance.den > 0)
+                .then(|| m.max_luminance.num as f32 / m.max_luminance.den as f32)
+                .filter(valid)
+        })
+}
+
 #[cfg(test)]
 mod tests;

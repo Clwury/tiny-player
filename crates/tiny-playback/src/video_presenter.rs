@@ -56,6 +56,10 @@ pub struct VideoOutputStats {
     pub win32_imports: u64,
     #[cfg(target_os = "macos")]
     pub core_video_frames: u64,
+    #[cfg(target_os = "macos")]
+    pub native_frames: u64,
+    #[cfg(target_os = "macos")]
+    pub last_signal: Option<&'static str>,
     /// Explicit AVFrame downloads only. Software BGRA output is independent.
     #[cfg(target_os = "macos")]
     pub copyback_frames: u64,
@@ -74,7 +78,10 @@ impl VideoOutputStats {
         self.last_output = Some(frame.output_name());
         match frame {
             #[cfg(target_os = "macos")]
-            PresentedFrame::CoreVideo(_) => self.core_video_frames += 1,
+            PresentedFrame::CoreVideo(surface) => {
+                self.core_video_frames += 1;
+                self.native_frames += u64::from(surface.is_native());
+            }
             PresentedFrame::Bgra(image) => {
                 self.bgra_frames += 1;
                 self.bgra_bytes += image.bytes().len() as u64;
@@ -140,6 +147,8 @@ impl VideoOutput {
 pub struct VideoDestination {
     #[cfg(target_os = "macos")]
     core_video: bool,
+    #[cfg(target_os = "macos")]
+    transfer_sdr: bool,
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fail_transfer: bool,
     #[cfg(target_os = "linux")]
@@ -185,10 +194,19 @@ impl VideoDestination {
 
 #[cfg(target_os = "macos")]
 impl VideoDestination {
-    /// Use a Metal-compatible CoreVideo surface for VideoToolbox frames.
+    /// Request the compatibility pixel-transfer path for SDR comparisons.
+    pub fn core_video_transfer() -> Self {
+        Self {
+            transfer_sdr: true,
+            ..Self::core_video()
+        }
+    }
+
+    /// Preserve the original buffers when they can be sampled by Metal.
     pub fn core_video() -> Self {
         Self {
             core_video: true,
+            transfer_sdr: false,
             #[cfg(test)]
             fail_transfer: false,
         }
@@ -212,7 +230,7 @@ impl PresentedFrame {
         match self {
             Self::Bgra(_) => "CPU BGRA",
             #[cfg(target_os = "macos")]
-            Self::CoreVideo(_) => "CoreVideo 420f",
+            Self::CoreVideo(frame) => frame.output_name(),
             #[cfg(target_os = "linux")]
             Self::DmaBuf(_) => "DMA-BUF",
             #[cfg(target_os = "windows")]
@@ -1536,6 +1554,8 @@ mod tests {
             VideoOutputStats {
                 last_input: Some("CPU YUV"),
                 last_output: Some("CPU BGRA"),
+                #[cfg(target_os = "macos")]
+                last_signal: Some("SDR"),
                 bgra_frames: 1,
                 bgra_bytes: 8,
                 ..Default::default()

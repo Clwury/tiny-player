@@ -1,7 +1,7 @@
 mod events;
 mod ffmpeg;
 #[cfg(target_os = "macos")]
-pub(crate) use ffmpeg::{VideoToolboxDownload, sdr_matrix};
+pub(crate) use ffmpeg::{VideoToolboxDownload, hdr_bgra, sdr_matrix};
 
 use crate::VideoOutput;
 

@@ -23,7 +23,7 @@ mod subtitle;
 mod util;
 mod video;
 #[cfg(target_os = "macos")]
-pub(crate) use video::{VideoToolboxDownload, sdr_matrix};
+pub(crate) use video::{VideoToolboxDownload, hdr_bgra, sdr_matrix};
 mod worker;
 
 pub use backend::FfmpegBackend;

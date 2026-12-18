@@ -8,11 +8,12 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/Clwury/tiny-player"
 
 [workspace]
-members = ["crates/tiny-playback"]
+members = ["crates/tiny-playback", "crates/video-color"]
 resolver = "3"
-exclude = ["vendor/gpui", "vendor/gpui_renderer_wgpu", "vendor/gpui_renderer_d3d11"]
+exclude = ["vendor/gpui", "vendor/gpui_renderer_wgpu", "vendor/gpui_renderer_d3d11", "vendor/gpui_platform_apple"]
 
 [patch.crates-io]
+gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
 gpui = { path = "vendor/gpui" }
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
@@ -55,8 +56,12 @@ uuid = { version = "1", features = ["v4", "serde"] }
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] }
 objc2-core-foundation = "0.3.2"
 objc2-core-video = "0.3.2"
+gpui_platform_apple = "=0.3.0"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSProcessInfo", "NSString", "NSObject"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLCommandBuffer", "objc2-core-foundation"] }
+dolby_vision = { git = "https://github.com/quietvoid/dovi_tool", tag = "libdovi-3.4.0", package = "dolby_vision" }
 gpui_platform = { version = "0.3.0", features = ["test-support", "runtime_shaders"] }
 gpui_platform_apple = { version = "0.3.0", features = ["test-support", "runtime_shaders"] }
 

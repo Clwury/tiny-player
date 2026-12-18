@@ -32,7 +32,8 @@ pub struct FramePts {
     pub nsecs: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(target_os = "macos"), derive(Eq))]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum FramePixels {
     Bgra8(PooledBytes),
@@ -40,6 +41,12 @@ pub enum FramePixels {
     VideoToolbox {
         frame: super::FfmpegFrameRef,
         copyback: bool,
+        color: std::sync::Arc<tiny_video_color::VideoColor>,
+    },
+    #[cfg(target_os = "macos")]
+    SoftwareHdr {
+        frame: super::FfmpegFrameRef,
+        color: std::sync::Arc<tiny_video_color::VideoColor>,
     },
     RawVideo(RawVideoFrame),
     VulkanVideo(VulkanVideoFrame),

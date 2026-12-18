@@ -1,5 +1,6 @@
 //! Exercise PlaybackPage over loopback HTTP without an Emby account.
 //! Run once each with TINY_HWDEC=off and TINY_HWDEC=videotoolbox.
+//! Set TINY_SMOKE_HDR=1 for a 10-bit PQ surface in the real window.
 #[cfg(target_os = "macos")]
 #[path = "../tests/support/macos.rs"]
 mod fixture;
@@ -79,10 +80,10 @@ mod smoke {
         socket.write_all(body)
     }
 
-    fn local_request() -> Result<player::PlaybackRequest> {
+    fn local_request(hdr: bool) -> Result<player::PlaybackRequest> {
         let dir = tempfile::tempdir()?;
         let clip = dir.path().join("video.mkv");
-        super::fixture::write_clip(&clip)?;
+        super::fixture::write_clip(&clip, hdr)?;
         let bytes = Arc::new(std::fs::read(clip)?);
         let len = bytes.len();
         let listener = TcpListener::bind("127.0.0.1:0")?;
@@ -96,7 +97,12 @@ mod smoke {
             }
         });
         Ok(player::PlaybackRequest {
-            title: "SDR local preview".into(),
+            title: if hdr {
+                "HDR local preview"
+            } else {
+                "SDR local preview"
+            }
+            .into(),
             url: format!("http://127.0.0.1:{port}/video.mkv"),
             http_headers: vec![],
             content_length: Some(len as u64),
@@ -132,7 +138,8 @@ mod smoke {
         tracing_subscriber::fmt()
             .with_env_filter("warn,tiny_playback::video_presenter=debug,tiny_playback::backend::ffmpeg::codec=info")
             .init();
-        let request = local_request()?;
+        let hdr = std::env::var("TINY_SMOKE_HDR").as_deref() == Ok("1");
+        let request = local_request(hdr)?;
         tiny_player::run_with_windows(move |cx| {
             let bounds = Bounds::centered(None, size(px(820.), px(500.)), cx);
             let window = cx.open_window(
@@ -151,10 +158,17 @@ mod smoke {
                         .await;
                     // Read only in this test. Sample the video interior away from
                     // the controls so a fading overlay cannot fake playback.
-                    let image = window
-                        .update(cx, |_, window, _| window.render_to_image())
-                        .expect("playback window closed")
-                        .expect("render the GPUI scene");
+                    let (image, signal) = window
+                        .update(cx, |_, window, _| {
+                            let signal = window
+                                .rendered_scene()
+                                .surfaces
+                                .iter()
+                                .find_map(|s| s.video_color.as_ref().map(|c| c.label()));
+                            (window.render_to_image(), signal)
+                        })
+                        .expect("playback window closed");
+                    let image = image.expect("render the GPUI scene");
                     let samples: Vec<_> = (1..10)
                         .flat_map(|y| (1..19).map(move |x| (x, y)))
                         .map(|(x, y)| {
@@ -167,7 +181,13 @@ mod smoke {
                         .count();
                     if colored > samples.len() / 3 {
                         if previous.as_ref().is_some_and(|last| last != &samples) {
-                            eprintln!("PlaybackPage displayed changing SDR frames over HTTP");
+                            let actual = signal.unwrap_or("SDR");
+                            let expected = if hdr { "HDR10 / PQ" } else { "SDR" };
+                            if actual != expected {
+                                eprintln!("Expected {expected}, received {actual}");
+                                std::process::exit(1);
+                            }
+                            eprintln!("PlaybackPage displayed changing {actual} frames over HTTP");
                             cx.update(|cx| cx.quit());
                             return;
                         }

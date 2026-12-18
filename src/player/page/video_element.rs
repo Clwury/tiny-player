@@ -64,8 +64,8 @@ impl gpui::Element for VideoFrameElement {
         // window's corners. No rounded image mask or cropping is needed.
         match &self.frame {
             #[cfg(target_os = "macos")]
-            VisibleFrame::Surface { buffer, .. } => {
-                window.paint_surface(fitted_bounds, buffer.clone())
+            VisibleFrame::Surface { buffer, color, .. } => {
+                window.paint_video_surface(fitted_bounds, buffer.clone(), Some(color.clone()))
             }
             VisibleFrame::Image(image) => {
                 _ = window.paint_image(

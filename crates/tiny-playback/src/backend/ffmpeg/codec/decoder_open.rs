@@ -163,6 +163,8 @@ impl Decoder {
         let decoder_context = Self {
             ptr: context,
             stream_index: stream.index,
+            #[cfg(target_os = "macos")]
+            profile5: super::super::dovi::stream_dovi_profile5(stream),
             time_base: stream.time_base,
             hardware_decode_mode,
             auto_decode_plan: None,

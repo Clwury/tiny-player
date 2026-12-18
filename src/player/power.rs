@@ -20,7 +20,16 @@ pub(super) fn request(window: &Window, cx: &mut App) -> Task<Result<ActivityGuar
             PLAYBACK_POWER_REASON,
         ))
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::NSActivityOptions;
+        let _ = (window, cx);
+        Task::ready(Ok(gpui_platform_apple::AppleActivity::begin(
+            PLAYBACK_POWER_REASON,
+            NSActivityOptions::UserInitiated | NSActivityOptions::IdleDisplaySleepDisabled,
+        )))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         let _ = window;
         cx.prevent_idle_sleep(PLAYBACK_POWER_REASON)

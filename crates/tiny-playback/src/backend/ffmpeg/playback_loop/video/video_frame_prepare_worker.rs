@@ -529,6 +529,8 @@ fn run_video_frame_prepare_worker(
     result_tx: mpsc::SyncSender<VideoFramePrepareResult>,
 ) {
     let mut video_converter = VideoFrameConverter::new(buffer_pool);
+    #[cfg(target_os = "macos")]
+    let mut color_generation = None;
     loop {
         let recv_started_at = Instant::now();
         let command = match command_rx.recv() {
@@ -544,6 +546,10 @@ fn run_video_frame_prepare_worker(
                 let timeline_nsecs = input.timeline_nsecs;
                 let duration_nsecs = input.duration_nsecs;
                 let started = Instant::now();
+                #[cfg(target_os = "macos")]
+                if color_generation.replace(generation) != Some(generation) {
+                    video_converter.reset_color();
+                }
                 let result = prepare_video_frame(&mut video_converter, input);
                 let prepare_elapsed = started.elapsed();
                 let result_ok = result.is_ok();

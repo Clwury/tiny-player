@@ -1788,6 +1788,7 @@ mod tests {
             frame.frame.pixels = FramePixels::VideoToolbox {
                 frame: FfmpegFrameRef::new_ref(raw).unwrap(),
                 copyback: false,
+                color: Default::default(),
             };
         }
         let resume = |queue: &VecDeque<QueuedVideoFrame>, pressure, audio, demux| {

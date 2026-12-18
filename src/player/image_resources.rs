@@ -26,7 +26,14 @@ pub(super) fn video_destination(window: &Window) -> tiny_playback::VideoDestinat
     let _ = window;
     #[cfg(target_os = "macos")]
     {
-        tiny_playback::VideoDestination::core_video()
+        static TRANSFER: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            std::env::var_os("TINY_METAL_NATIVE").is_some_and(|v| v == "0")
+        });
+        if *TRANSFER {
+            tiny_playback::VideoDestination::core_video_transfer()
+        } else {
+            tiny_playback::VideoDestination::core_video()
+        }
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -47,6 +54,7 @@ pub(super) enum VisibleFrame {
     #[cfg(target_os = "macos")]
     Surface {
         id: u64,
+        color: Arc<tiny_playback::video_color::VideoColor>,
         buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
     },
 }
@@ -81,9 +89,11 @@ pub(super) fn presented_image(
             use std::sync::atomic::{AtomicU64, Ordering};
             // Pool addresses and timestamps can both repeat after a seek.
             static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+            let (buffer, color) = frame.into_parts();
             Ok(VisibleFrame::Surface {
                 id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-                buffer: frame.into_pixel_buffer(),
+                buffer,
+                color,
             })
         }
         #[cfg(target_os = "linux")]

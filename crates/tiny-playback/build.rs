@@ -39,9 +39,10 @@ fn main() {
     let dovi = bindgen::Builder::default()
         .header_contents(
             "ffmpeg_dovi_wrapper.h",
-            "#include <libavutil/dovi_meta.h>\n",
+            "#include <libavutil/dovi_meta.h>\n#include <libavutil/mastering_display_metadata.h>\n",
         )
         .allowlist_type("AVDOVIDmData")
+        .allowlist_type("AVContentLightMetadata|AVMasteringDisplayMetadata")
         .allowlist_var("AV_DOVI_MAX_EXT_BLOCKS")
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .generate_comments(false)
@@ -57,6 +58,7 @@ fn main() {
         println!("cargo:rerun-if-changed=src/core_video.m");
         cc::Build::new()
             .file("src/core_video.m")
+            .includes(&libavutil.include_paths)
             .flag("-fobjc-arc")
             .compile("tiny_core_video");
         for framework in ["CoreFoundation", "Foundation", "CoreVideo", "VideoToolbox"] {

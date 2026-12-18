@@ -3558,7 +3558,7 @@ impl Window {
 
     /// Borrows the most recently rendered frame's scene, so benchmarks can validate their
     /// output and report batch counts without cloning it.
-    #[cfg(feature = "bench-support")]
+    #[cfg(any(feature = "bench-support", feature = "test-support"))]
     pub fn rendered_scene(&self) -> &Scene {
         &self.rendered_frame.scene
     }
@@ -6072,6 +6072,17 @@ impl Window {
         bounds: Bounds<Pixels>,
         image_buffer: CFRetained<CVPixelBuffer>,
     ) {
+        self.paint_video_surface(bounds, image_buffer, None);
+    }
+
+    /// Paint a bi-planar video surface without mutating the decoder's attachments.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub fn paint_video_surface(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_buffer: CFRetained<CVPixelBuffer>,
+        video_color: Option<std::sync::Arc<crate::video_color::VideoColor>>,
+    ) {
         use crate::PaintSurface;
 
         self.invalidator.debug_assert_paint();
@@ -6083,6 +6094,7 @@ impl Window {
             bounds,
             content_mask,
             image_buffer,
+            video_color,
         });
     }
 

@@ -1,64 +1,75 @@
-# macOS SDR 播放
+# macOS 视频输出与 HDR
 
-应用在 macOS 上通过 GPUI Metal 显示 SDR 视频。Linux 和 Windows 继续使用 Vulkan/libplacebo。
-目前已在 Apple Silicon 的 M1 上完成源码构建、软件解码、VideoToolbox、离屏绘制和本地 HTTP 窗口验证。还没有可分发的 macOS 应用包。
+macOS 通过 FFmpeg 解码、CoreVideo 管理帧、GPUI Metal 绘制。Apple Silicon 的应用包内含 FFmpeg，不需要 Vulkan、libplacebo 或 Homebrew。构建发布包见 [macOS 打包与发布](macos-packaging.md)。
 
-## 构建与运行
+## 从源码运行
 
 需要 Rust 1.100 或更新版本、Xcode Command Line Tools、pkg-config、FFmpeg 8.1 或 9.x。
-FFmpeg 需要 avformat、avcodec、avutil、avfilter、swscale、swresample。硬解还需启用 VideoToolbox。可用 Homebrew 安装 `pkgconf` 和 `ffmpeg`。
-如果有多套 FFmpeg，请让 `FFMPEG_DIR` 与 `PKG_CONFIG_PATH` 指向同一套安装。
+FFmpeg 需要 avformat、avcodec、avutil、avfilter、swscale 和 swresample，硬解还需要 VideoToolbox。如果有多套 FFmpeg，请让 `FFMPEG_DIR` 与 `PKG_CONFIG_PATH` 指向同一套安装。
 
 ```sh
+brew install pkgconf ffmpeg
 pkg-config --modversion libavutil
 ffmpeg -hide_banner -hwaccels
 cargo check --workspace --locked
 cargo run --locked --bin tiny-player
 ```
 
-[构建脚本](../crates/tiny-playback/build.rs)按目标平台选择依赖。macOS 单独生成 FFmpeg Dolby Vision 元数据绑定，编译 [CoreVideo 桥接代码](../crates/tiny-playback/src/core_video.m)，跳过 libplacebo 和 Vulkan/DRM 绑定。GPUI 启用 `font-kit` 和 `runtime_shaders`，无需单独安装 Metal 着色器编译工具。
+[引擎构建脚本](../crates/tiny-playback/build.rs)生成 FFmpeg HDR 和 Dolby Vision 元数据绑定，编译 [CoreVideo 桥接代码](../crates/tiny-playback/src/core_video.m)，跳过 libplacebo 和 Vulkan/DRM 绑定。GPUI 的 `runtime_shaders` 在运行时编译 Metal 着色器。着色器常量的 C 布局由 cbindgen 从 [tiny-video-color](../crates/video-color/src/lib.rs) 生成。
 
 ## 播放路径
 
 | `TINY_HWDEC` | 解码与窗口呈现 |
 | --- | --- |
-| `auto` 或默认设置 | 先尝试 VideoToolbox，设备、协商或渲染转换失败后使用软件解码 |
-| `off` | FFmpeg 软件解码 → swscale → CPU BGRA → GPUI 图像 |
-| `videotoolbox` | 强制 VideoToolbox → 像素传输 → CoreVideo 420f → GPUI Metal |
-| `auto-copy` | 在普通 Auto 的两个候选之间加入显式 VideoToolbox 回传 |
-| `videotoolbox-copy` | 强制 VideoToolbox → 下载 NV12/P010 → swscale → CPU BGRA |
+| `auto` 或默认设置 | 优先 VideoToolbox，设备、协商或呈现线程报错后尝试软件解码 |
+| `off` | 软解 SDR 经 swscale 输出 BGRA。软解 HDR 写入池化 P010 缓冲，再由 Metal 转换 |
+| `videotoolbox` | 强制 VideoToolbox，优先从解码器的 IOSurface 直接创建 Metal 纹理 |
+| `auto-copy` | 在 Auto 的两个候选之间加入显式 VideoToolbox 回传 |
+| `videotoolbox-copy` | 强制 VideoToolbox，下载 NV12/P010，在 CPU 上转出 SDR BGRA |
 
-自动模式按本次播放的候选列表恢复，跳转保留已消耗的候选，强制模式失败直接报错。设置说明见[硬件解码](settings.md#硬件解码)。
+自动模式按本次播放的候选列表恢复，跳转保留已消耗的候选。强制模式失败时直接报错。设置见[硬件解码](settings.md#硬件解码)。
 
-* [软件解码](../crates/tiny-playback/src/backend/ffmpeg/codec/video_scaler.rs)按帧配置色彩矩阵与范围，尺寸或像素格式变化时重建转换器。缺少矩阵标记时，对高度超过 576 或宽度超过 1024 的画面使用 BT.709，其余使用 BT.601。未标范围的普通 YUV 使用限幅，旧式 YUVJ 使用全幅。
-* [硬件帧](../crates/tiny-playback/src/backend/ffmpeg/video.rs)持有 FFmpeg 的 AVFrame 引用。解码、准备、调度、呈现共享输入表面计数，持有 8 帧时暂停新送包，已提交的包仍可输出。再缓冲期间达到资源上限且有连续视频帧时，允许视频以现有窗口恢复，保留音频和网络预读检查。
-* [呈现线程](../crates/tiny-playback/src/video_presenter/macos.rs)在选帧后用 VTPixelTransferSession 做矩阵转换、范围转换和缩放。按输出尺寸复用支持 IOSurface 和 Metal 的目标池。GPUI 0.3 的 `paint_surface` 接收全幅 BT.601 双平面 `420f`。像素传输会写入新缓冲，应用无需把整帧下载到 CPU 或上传 BGRA。字幕和控件继续使用原播放页的独立图层。
-* 引擎默认的 `VideoDestination::default()` 和 headless 示例约定输出 BGRA。使用 VideoToolbox 时它们会回传。应用窗口主动选择 `VideoDestination::core_video()`。播放信息的 **Video Path** 展示最近的输入与输出，**VT Copyback** 单独累计显式下载的帧数与 YUV 净数据量，**Rendered** 中的 BGRA 字节数包含软件解码输出。
+- [呈现线程](../crates/tiny-playback/src/video_presenter/macos.rs)保留解码器的双平面 `420v`、`420f`、`x420` 或 `xf20`。原生路径跳过 VTPixelTransferSession，窗口缩放不生成另一张全帧视频表面。SDR 不满足条件时可转为 BT.601 全幅 `420f`。用 `TINY_METAL_NATIVE=0` 可对照该兼容路径，HDR 仍走高位深路径。
+- [GPUI Apple 渲染器](../vendor/gpui_platform_apple/src/metal_renderer.rs)按实际平面尺寸创建 R8/RG8 或 R16/RG16 纹理。Metal 命令完成回调持有像素缓冲和两张 CVMetalTexture，防止解码器过早复用。解码、准备与调度仍按 8 帧的输入表面预算控制送包。字幕和控件独立绘制。
+- 应用窗口选择 `VideoDestination::core_video()`。默认的 headless 目的地约定输出 BGRA，硬解时需要回传，HDR 会映射到 SDR。播放信息里的 **Video Path** 显示本次输入与输出，**Video Signal** 给出信号和累计原生帧数，**VT Copyback** 统计显式下载的帧数与 YUV 字节数。
 
-暂不支持 PQ、HLG 和 Dolby Vision Profile 5，遇到这些输入会提示选择 SDR 片源。10 位 SDR 可转换到 8 位输出。VideoToolbox 帧确认的是系统解码接口，实际硬件单元使用情况需单独测量。GPUI 录制绘制命令后发生的 Metal 驱动错误没有同步反馈给解码器。
+## 色彩处理
 
-## 复核
+[逐帧色彩解析](../crates/tiny-playback/src/backend/ffmpeg/video/apple_color.rs)在可能丢弃迟到帧之前运行。色彩参数通过场景传给 [Metal 片段着色器](../vendor/gpui_platform_apple/src/shaders.metal)。色彩矩阵、色度位置和可见尺寸来自解码帧，量化范围和位深由实际 CoreVideo 格式决定。参考了 [Plays 的 HDR 处理](https://github.com/velocityzen/Plays/tree/53d9fc03893450581636c7f1838af57b135fb8bf/crates/hdr) 与其 GPUI 渲染器，许可见 [MIT](../vendor/LICENSE-Plays-MIT)。
+
+| 信号 | 实现与限制 |
+| --- | --- |
+| SDR | 支持全幅和限幅，按帧使用 BT.601、BT.709 或 BT.2020 等矩阵。无标记的高清视频默认 BT.709，标清默认 BT.601 |
+| HDR10 | ST 2084 PQ 转线性亮度，优先用 MaxCLL，其次为母版显示峰值，缺失时默认 1000 尼特 |
+| HLG | 使用 BT.2100 逆 OETF 和参考 1000 尼特、系统伽马 1.2 的 OOTF |
+| Dolby Vision Profile 5 | 从 FFmpeg 帧元数据或 HEVC RPU 读取分段多项式、最高三阶 MMR、IPT 到 LMS 和 LMS 到 BT.2020 的变换。按 Level 1 和母版峰值调整映射。无法解析有效变换时报告错误 |
+| Dolby Vision Profile 7/8 | 显示兼容基础层。PQ 基础层可使用 RPU 亮度信息，HLG 按 HLG 显示。未合成增强层或实现全部 Dolby Vision 显示管理参数 |
+
+窗口使用 RGBA16Float 和扩展 sRGB。HDR 出现在场景中时开启 EDR，每次绘制从所在窗口的 NSScreen 读取当前可用亮度余量。BT.2020 或 Display P3 转到图层色域后，以 203 尼特为参考白点，按最大通道统一压缩高光。余量为 1 或无法读取时输出 SDR。离开 HDR 画面后关闭 EDR。移动到其他屏幕或调整系统亮度后，在下一次绘制时更新。
+
+## 验证
 
 ```sh
-samples=crates/tiny-playback/src/backend/ffmpeg/codec/tests/data
-TINY_HWDEC=off cargo run --locked -p tiny-playback --example headless -- "$samples/vaapi_h264.mkv"
-unset TINY_HWDEC
 cargo test --workspace --locked
 cargo test --workspace --locked videotoolbox -- --include-ignored --nocapture
+cargo test --locked --test macos_video -- --include-ignored --nocapture --test-threads=1
 TINY_HWDEC=off cargo run --locked --example local_macos_smoke
 TINY_HWDEC=videotoolbox cargo run --locked --example local_macos_smoke
+TINY_SMOKE_HDR=1 TINY_HWDEC=off cargo run --locked --example local_macos_smoke
+TINY_SMOKE_HDR=1 TINY_HWDEC=videotoolbox cargo run --locked --example local_macos_smoke
 ```
 
-硬件测试需要访问 VideoToolbox、IOSurface、Metal 和 CoreAudio，窗口示例还需要图形会话和本机回环端口。测试使用带 libx264 和 libx265 的 `ffmpeg` 生成临时素材。窗口示例在本地提供 HTTP Range 服务，显示两帧不同的测试画面后退出，无需 Emby 账号。仅测试代码读取绘制结果做像素检查。
+硬件测试需要 VideoToolbox、IOSurface、Metal、CoreAudio 和带 libx264、libx265 的 `ffmpeg` 命令行工具。窗口示例通过本机 HTTP Range 服务提供 HEVC、AAC、FLAC、SRT 与 PGS，核对信号和两帧不同的彩色画面后自动退出，无需 Emby 账号。只在测试中回读 Metal 图像进行像素检查。
 
-在 M1、macOS 27.3、Rust 1.100.1、Homebrew FFmpeg 9.1（禁用 Vulkan）上，软件解码 H.264 样片输出 40 帧到片尾。[硬件用例](../tests/macos_video.rs)覆盖 H.264、HEVC、切换片源、暂停跳转、倍速、AAC 切换到 FLAC、SRT 切换到 PGS。引擎还测试了[转换失败回退和强制模式报错](../crates/tiny-playback/src/backend/ffmpeg/tests/videotoolbox.rs)。
+在 M1、macOS 27.3、Rust 1.100.1 和发布用 FFmpeg 9.1 上运行了[集成测试](../tests/macos_video.rs)，包括切源、暂停跳转、倍速、音轨和字幕切换。[引擎硬解用例](../crates/tiny-playback/src/backend/ffmpeg/tests/videotoolbox.rs)还覆盖转换失败、自动回退及强制模式报错。
 
-| 本机样片 | 实测结果 |
+| 本机样片或测试 | 实测结果 |
 | --- | --- |
-| HEVC SDR，8 位 BT.709 限幅、8 位 BT.601 全幅、10 位 BT.709 限幅 | 分别收到 `420v`、`420f`、`x420`。在 7 个色条内部采样，离屏 Metal 结果与软件参考各通道差值均不超过 8/255 |
-| H.264 3840 × 2160，60 fps，2 秒，单色画面和静音 AAC | 缩放到 1920 × 1080，呈现线程输出 120 帧 CoreVideo，显式回传 0 字节，片尾队列已清空 |
+| HEVC BT.709 限幅、BT.601 全幅及 10 位 BT.709 限幅 | Metal 和软件参考在 7 个色条内部各通道相差不超过 8/255 |
+| HEVC Main 10 PQ、HLG 和带逐帧 RPU 的 Profile 5 | 软解上传与硬解直采的 SDR 输出均与 CPU 参考相差小于 0.025。模拟 4 倍 EDR 余量后高光分量分别约为 1.824、1.714、1.824，暗部不变。另用非恒等三阶 MMR 对照 CPU 与 GPU |
+| H.264 3840 × 2160，60 fps，2 秒单色画面和静音 AAC，离屏输出 1920 × 1080 | 两条路径均有 120 个 Metal 命令缓冲完成，回传均为 0 字节。单次独立运行中，原生路径的呈现线程均值 0.026 ms，GPU 均值 1.723 ms。像素传输路径分别为 5.828 ms、1.973 ms |
 
-短片测试验证帧生命周期和队列排空，不代表窗口实际刷新率。真实 Emby 服务、长时间 4K 播放、Intel Mac 和发布打包仍需单独验证。
+这些数据只覆盖短片和离屏渲染。呈现线程耗时不含 GPU 执行和屏幕合成，实际屏幕刷新率及 EDR 峰值仍需在目标显示器上测量。真实 Emby 服务、长时间播放和 Intel Mac 尚未实测。VideoToolbox 日志能确认系统解码接口，具体硬件单元使用情况需单独分析。GPUI 提交后产生的异步 GPU 错误无法同步反馈给解码器。
 
 ---
 

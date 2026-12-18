@@ -1,16 +1,21 @@
-//! One pixel-transfer session per presenter, owned by its render thread.
+//! Native surfaces, software uploads and optional SDR pixel transfer.
 use std::{
     ffi::c_void,
     ptr::{self, NonNull},
 };
 
 use objc2_core_foundation::CFRetained;
-use objc2_core_video::{CVPixelBuffer, CVPixelBufferGetPixelFormatType};
+use objc2_core_video::{
+    CVPixelBuffer, CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType,
+    CVPixelBufferGetPlaneCount, CVPixelBufferGetWidth,
+};
+use tiny_video_color::VideoColor;
 
 use super::*;
-use crate::backend::{VideoToolboxDownload, sdr_matrix};
+use crate::backend::{VideoToolboxDownload, hdr_bgra, sdr_matrix};
 
 unsafe extern "C" {
+    fn tiny_has_surface(buffer: *mut CVPixelBuffer) -> bool;
     fn tiny_transfer_image(
         session: *mut *mut c_void,
         source: *mut CVPixelBuffer,
@@ -19,12 +24,28 @@ unsafe extern "C" {
         height: u32,
         output: *mut *mut CVPixelBuffer,
     ) -> i32;
+    fn tiny_upload_hdr(
+        session: *mut *mut c_void,
+        frame: *const ffmpeg_sys_next::AVFrame,
+        output: *mut *mut CVPixelBuffer,
+    ) -> i32;
     fn tiny_transfer_destroy(session: *mut c_void);
 }
 
-/// A completed, full-range 420f surface for the UI thread.
+/// A read-only video surface with immutable, frame-local shader parameters.
 #[derive(Debug)]
-pub struct CoreVideoFrame(CFRetained<CVPixelBuffer>);
+pub struct CoreVideoFrame {
+    buffer: CFRetained<CVPixelBuffer>,
+    color: Arc<VideoColor>,
+    origin: SurfaceOrigin,
+}
+
+#[derive(Debug)]
+enum SurfaceOrigin {
+    Decoder,
+    Transfer,
+    Upload,
+}
 
 // SAFETY: Only the render worker constructs this type. Pixel transfer is
 // synchronous, and after publication the worker never writes to this buffer.
@@ -34,7 +55,23 @@ unsafe impl Send for CoreVideoFrame {}
 
 impl CoreVideoFrame {
     pub fn into_pixel_buffer(self) -> CFRetained<CVPixelBuffer> {
-        self.0
+        self.buffer
+    }
+
+    pub fn into_parts(self) -> (CFRetained<CVPixelBuffer>, Arc<VideoColor>) {
+        (self.buffer, self.color)
+    }
+
+    pub fn is_native(&self) -> bool {
+        matches!(self.origin, SurfaceOrigin::Decoder)
+    }
+
+    pub(super) fn output_name(&self) -> &'static str {
+        match self.origin {
+            SurfaceOrigin::Decoder => "Metal native",
+            SurfaceOrigin::Transfer => "CoreVideo 420f",
+            SurfaceOrigin::Upload => "Metal P010 upload",
+        }
     }
 }
 
@@ -48,6 +85,7 @@ pub(super) struct RenderInput {
     name: &'static str,
     copyback_bytes: Option<u64>,
     transfer_error: Option<i32>,
+    signal: &'static str,
 }
 
 impl From<&'static str> for RenderInput {
@@ -56,6 +94,7 @@ impl From<&'static str> for RenderInput {
             name,
             copyback_bytes: None,
             transfer_error: None,
+            signal: "SDR",
         }
     }
 }
@@ -69,6 +108,7 @@ impl RenderInput {
         if self.transfer_error.is_some() {
             stats.last_transfer_error = self.transfer_error;
         }
+        stats.last_signal = Some(self.signal);
         self.name
     }
 }
@@ -92,7 +132,36 @@ impl Renderer {
                 BgraImage::new(pixels.into_vec(), size.width, size.height)
                     .map(PresentedFrame::Bgra),
             ),
-            FramePixels::VideoToolbox { frame, copyback } => {
+            FramePixels::SoftwareHdr { frame, color } => {
+                let mut input = RenderInput::from("Software");
+                input.signal = color.label();
+                if request.destination.core_video {
+                    let mut buffer = ptr::null_mut();
+                    // SAFETY: FFmpeg retains all CPU planes until the upload finishes.
+                    let result =
+                        unsafe { tiny_upload_hdr(&mut self.transfer, frame.as_ptr(), &mut buffer) };
+                    if let Some(ptr) = NonNull::new(buffer).filter(|_| result == 0) {
+                        return (
+                            input,
+                            Ok(PresentedFrame::CoreVideo(CoreVideoFrame {
+                                buffer: unsafe { CFRetained::from_raw(ptr) },
+                                color,
+                                origin: SurfaceOrigin::Upload,
+                            })),
+                        );
+                    }
+                    input.transfer_error = Some(result);
+                }
+                let result = hdr_bgra(unsafe { &*frame.as_ptr() }, &color)
+                    .map(PresentedFrame::Bgra)
+                    .map_err(anyhow::Error::msg);
+                (input, result)
+            }
+            FramePixels::VideoToolbox {
+                frame,
+                copyback,
+                color,
+            } => {
                 // FFmpeg owns data[3] for the lifetime of this hardware AVFrame.
                 let source = unsafe { &*frame.as_ptr() };
                 let Some(buffer) = NonNull::new(source.data[3].cast::<CVPixelBuffer>()) else {
@@ -109,16 +178,38 @@ impl Renderer {
                     b"xf20" => "VT xf20",
                     _ => "VideoToolbox",
                 });
+                input.signal = color.label();
                 let result = if request.destination.core_video && !copyback {
                     #[cfg(test)]
                     if request.destination.fail_transfer {
                         return (input, Err(anyhow!("VideoToolbox 转换 420f 失败 (test)")));
                     }
-                    self.surface(buffer, sdr_matrix(source), request.output_size, &mut input)
-                        .map(PresentedFrame::CoreVideo)
+                    let b = unsafe { buffer.as_ref() };
+                    if (color.hdr() || !request.destination.transfer_sdr)
+                        && matches!(&format.to_be_bytes(), b"420v" | b"420f" | b"x420" | b"xf20")
+                        && CVPixelBufferGetPlaneCount(b) == 2
+                        && CVPixelBufferGetWidth(b) >= size.width as usize
+                        && CVPixelBufferGetHeight(b) >= size.height as usize
+                        && unsafe { tiny_has_surface(buffer.as_ptr()) }
+                    {
+                        // Retain the decoder's own CVPixelBuffer independently of
+                        // AVFrame. CoreVideo cannot recycle it before GPU completion.
+                        Ok(PresentedFrame::CoreVideo(CoreVideoFrame {
+                            buffer: unsafe { CFRetained::retain(buffer) },
+                            color,
+                            origin: SurfaceOrigin::Decoder,
+                        }))
+                    } else if color.hdr() {
+                        Err(anyhow!(
+                            "VideoToolbox HDR 帧无法导入 Metal，格式 {format:#x}"
+                        ))
+                    } else {
+                        self.surface(buffer, sdr_matrix(source), request.output_size, &mut input)
+                            .map(PresentedFrame::CoreVideo)
+                    }
                 } else {
                     self.download
-                        .bgra(&frame, &mut input.copyback_bytes)
+                        .bgra(&frame, &mut input.copyback_bytes, &color)
                         .map(PresentedFrame::Bgra)
                         .map_err(anyhow::Error::msg)
                 };
@@ -160,6 +251,10 @@ impl Renderer {
                 input.transfer_error = Some(status);
                 anyhow!("VideoToolbox 转换 420f 失败，尺寸 {width}×{height}，OSStatus={status}")
             })?;
-        Ok(CoreVideoFrame(unsafe { CFRetained::from_raw(output) }))
+        Ok(CoreVideoFrame {
+            buffer: unsafe { CFRetained::from_raw(output) },
+            color: Default::default(),
+            origin: SurfaceOrigin::Transfer,
+        })
     }
 }

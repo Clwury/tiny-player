@@ -23,8 +23,8 @@ mod dma_buf_output;
 #[cfg(target_os = "linux")]
 pub use dma_buf_output::{DmaBufDescriptor, DmaBufFrame, DmaBufOutput, DmaBufTarget};
 mod dovi;
-// macOS only needs profile detection until HDR mapping is available.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg(target_os = "macos")]
+pub use tiny_video_color as video_color;
 mod ffmpeg_dovi;
 #[cfg(not(target_os = "macos"))]
 mod ffmpeg_vulkan;

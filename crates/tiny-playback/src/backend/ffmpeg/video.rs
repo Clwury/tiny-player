@@ -6,24 +6,27 @@ use std::{
     },
 };
 
+#[cfg(not(target_os = "macos"))]
+use crate::ffmpeg_dovi::FfmpegDoviMetadata;
 use ffmpeg_sys_next as ffi;
 #[cfg(not(target_os = "macos"))]
 use std::slice;
 
 use super::{Decoder, VideoScaler, ffmpeg_dovi_metadata_from_frame};
+#[cfg(target_os = "macos")]
+mod apple_color;
 #[cfg(not(target_os = "macos"))]
 use super::{is_vulkan_frame, vulkan_frame_planes, vulkan_sw_format};
 #[cfg(not(target_os = "macos"))]
 use crate::render_host::{
-    DmaBufVideoFrame, FrameDynamicMetadata, RawVideoChromaSite, RawVideoFrame, RawVideoPlane,
-    RawVideoPlanes, RawVideoRange, VulkanDecodeDevice, VulkanFrameSource, VulkanVideoFrame,
+    DmaBufVideoFrame, FrameColor, FrameDynamicMetadata, RawVideoChromaSite, RawVideoFrame,
+    RawVideoPlane, RawVideoPlanes, RawVideoRange, VulkanDecodeDevice, VulkanFrameSource,
+    VulkanVideoFrame,
 };
 use crate::{
     dovi::DoviFrameMetadata,
-    ffmpeg_dovi::FfmpegDoviMetadata,
     render_host::{
-        DecodedFrame, FfmpegFrameRef, FrameBufferPool, FrameColor, FramePixels, RawVideoFormat,
-        RenderSize,
+        DecodedFrame, FfmpegFrameRef, FrameBufferPool, FramePixels, RawVideoFormat, RenderSize,
     },
 };
 
@@ -32,6 +35,8 @@ pub(super) struct VideoFrameConvertContext {
     size: Option<RenderSize>,
     #[cfg(target_os = "macos")]
     copyback: bool,
+    #[cfg(target_os = "macos")]
+    profile5: bool,
     #[cfg(not(target_os = "macos"))]
     vulkan_device: Option<Arc<VulkanDecodeDevice>>,
     #[cfg(not(target_os = "macos"))]
@@ -43,6 +48,8 @@ impl VideoFrameConvertContext {
     pub(super) fn from_decoder(decoder: &Decoder) -> Self {
         Self {
             size: decoder.size().ok(),
+            #[cfg(target_os = "macos")]
+            profile5: decoder.profile5,
             #[cfg(target_os = "macos")]
             copyback: decoder.hardware_decode_backend()
                 == Some(crate::HardwareDecodeBackend::VideoToolboxCopy),
@@ -66,6 +73,8 @@ impl VideoFrameConvertContext {
             size: Some(size),
             #[cfg(target_os = "macos")]
             copyback: false,
+            #[cfg(target_os = "macos")]
+            profile5: false,
             #[cfg(not(target_os = "macos"))]
             vulkan_device: None,
             #[cfg(not(target_os = "macos"))]
@@ -101,6 +110,8 @@ pub(super) struct VideoFrameConverter {
     scaler: Option<VideoScaler>,
     buffer_pool: FrameBufferPool,
     converted_frame_count: u64,
+    #[cfg(target_os = "macos")]
+    color: apple_color::ColorState,
 }
 
 impl VideoFrameConverter {
@@ -109,7 +120,14 @@ impl VideoFrameConverter {
             scaler: None,
             buffer_pool,
             converted_frame_count: 0,
+            #[cfg(target_os = "macos")]
+            color: Default::default(),
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn reset_color(&mut self) {
+        self.color = Default::default();
     }
 
     pub(super) fn convert_with_context(
@@ -128,32 +146,42 @@ impl VideoFrameConverter {
         #[cfg(target_os = "macos")]
         {
             let ffmpeg_dovi = ffmpeg_dovi_metadata_from_frame(frame);
-            let color = frame_color(frame, dovi_metadata.as_ref(), ffmpeg_dovi.as_ref());
             let source = unsafe { &*frame };
-            if color != FrameColor::Sdr
-                || matches!(
-                    source.color_trc,
-                    ffi::AVColorTransferCharacteristic::AVCOL_TRC_SMPTE2084
-                        | ffi::AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67
+            let vt = source.format == ffi::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX as c_int;
+            let color = self
+                .color
+                .picture(
+                    source,
+                    context.profile5,
+                    dovi_metadata.as_ref(),
+                    ffmpeg_dovi.as_ref(),
                 )
-            {
-                return Err(
-                    "macOS 暂仅支持 SDR 视频，无法显示 HDR 或 Dolby Vision，请选择 SDR 片源".into(),
-                );
-            }
+                .map_err(|e| {
+                    format!(
+                        "{}色彩元数据无效：{e:#}",
+                        if vt { "VideoToolbox " } else { "" }
+                    )
+                })?;
             if frame_count == 1 {
                 tracing::debug!(?size, matrix = ?source.colorspace, range = ?source.color_range,
-                    sdr_matrix = sdr_matrix(source), "selected SDR color conversion");
+                    signal = color.label(), "selected macOS video color conversion");
             }
-            if source.format == ffi::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX as c_int {
+            if vt || color.hdr() {
+                let frame =
+                    FfmpegFrameRef::new_ref(frame).map_err(|e| format!("引用视频帧失败：{e}"))?;
+                let color = Arc::new(color);
                 return Ok(DecodedFrame {
                     size,
                     pts: None,
                     key_frame,
-                    pixels: FramePixels::VideoToolbox {
-                        frame: FfmpegFrameRef::new_ref(frame)
-                            .map_err(|e| format!("VideoToolbox 引用帧失败：{e}"))?,
-                        copyback: context.copyback,
+                    pixels: if vt {
+                        FramePixels::VideoToolbox {
+                            frame,
+                            color,
+                            copyback: context.copyback,
+                        }
+                    } else {
+                        FramePixels::SoftwareHdr { frame, color }
                     },
                 });
             }
@@ -453,6 +481,7 @@ pub(super) fn copy_raw_video_planes(
     Ok(planes)
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn frame_color(
     frame: *mut ffi::AVFrame,
     dovi_metadata: Option<&DoviFrameMetadata>,
@@ -564,6 +593,7 @@ impl VideoToolboxDownload {
         &mut self,
         frame: &FfmpegFrameRef,
         copyback_bytes: &mut Option<u64>,
+        color: &tiny_video_color::VideoColor,
     ) -> Result<crate::BgraImage, String> {
         let (mut cpu, format) =
             super::hw::transfer::download(frame.as_ptr(), "VideoToolbox", |dst, src| unsafe {
@@ -575,6 +605,9 @@ impl VideoToolboxDownload {
         let bytes =
             unsafe { ffi::av_image_get_buffer_size(format, (*ptr).width, (*ptr).height, 1) };
         *copyback_bytes = Some(bytes.max(0) as u64);
+        if color.hdr() {
+            return hdr_bgra(unsafe { &*ptr }, color);
+        }
         let size = frame_size(ptr).ok_or("VideoToolbox 回传帧尺寸无效")?;
         let scaler = match &mut self.scaler {
             Some(scaler) => scaler,
@@ -583,4 +616,63 @@ impl VideoToolboxDownload {
         let pixels = scaler.convert(ptr, &self.pool)?;
         crate::BgraImage::new(pixels.into_vec(), size.width, size.height).map_err(|e| e.to_string())
     }
+}
+
+/// The headless contract and explicit VT copyback both request SDR BGRA.
+/// Window playback samples the hardware buffer or a software P010 upload.
+#[cfg(target_os = "macos")]
+pub(crate) fn hdr_bgra(
+    frame: &ffi::AVFrame,
+    color: &tiny_video_color::VideoColor,
+) -> Result<crate::BgraImage, String> {
+    if frame.width <= 0 || frame.height <= 0 {
+        return Err("HDR 视频尺寸无效".into());
+    }
+    let format =
+        ffmpeg_raw_video_format(frame.format).ok_or("HDR 回传需要 8 或 10 位 4:2:0 视频")?;
+    let size = RenderSize {
+        width: frame.width as u32,
+        height: frame.height as u32,
+    };
+    let ten = format.color_depth() == 10;
+    let full = frame.color_range == ffi::AVColorRange::AVCOL_RANGE_JPEG;
+    let w = size.width as usize;
+    let h = size.height as usize;
+    let params = color.uniforms(ten, full, [w, h], 1.);
+    let mut out = vec![0; video_frame_len(size)?];
+    for i in 0..format.plane_count() {
+        let layout = format.plane_layout(size, i).map_err(|e| e.to_string())?;
+        if frame.data[i].is_null() || (frame.linesize[i].unsigned_abs() as usize) < layout.row_len {
+            return Err("HDR 视频平面尺寸不正确".into());
+        }
+    }
+    for (y, row) in out.chunks_exact_mut(w * 4).enumerate() {
+        let read = |plane: usize, col: usize| {
+            let line = if plane == 0 { y } else { y / 2 };
+            // SAFETY: The format and row length were validated above. FFmpeg
+            // permits a negative linesize with data pointing at the last row.
+            unsafe {
+                let start =
+                    frame.data[plane].offset(line as isize * frame.linesize[plane] as isize);
+                if ten {
+                    let code = start.cast::<u16>().add(col).read_unaligned();
+                    (code << (16 - format.bit_shift() - 10)) as f32 / 65535.
+                } else {
+                    *start.add(col) as f32 / 255.
+                }
+            }
+        };
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (cb, cr) = if format.plane_count() == 2 {
+                (read(1, x & !1), read(1, (x & !1) + 1))
+            } else {
+                (read(1, x / 2), read(2, x / 2))
+            };
+            let [r, g, b] = params
+                .rgb([read(0, x), cb, cr], color.dovi.as_deref())
+                .map(|v| (v * 255.).round() as u8);
+            pixel.copy_from_slice(&[b, g, r, 255]);
+        }
+    }
+    crate::BgraImage::new(out, size.width, size.height).map_err(|e| e.to_string())
 }

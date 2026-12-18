@@ -248,7 +248,7 @@ pub(super) fn stream_has_dovi_config(stream: StreamInfo) -> bool {
     stream_dovi_config_side_data(stream).is_some()
 }
 
-fn stream_dovi_profile5(stream: StreamInfo) -> bool {
+pub(super) fn stream_dovi_profile5(stream: StreamInfo) -> bool {
     let Some((data, size)) = stream_dovi_config_side_data(stream) else {
         return false;
     };

@@ -28,6 +28,8 @@ const DEFAULT_VULKAN_DECODE_THREADS: c_int = 4;
 pub(super) struct Decoder {
     ptr: *mut ffi::AVCodecContext,
     pub(super) stream_index: c_int,
+    #[cfg(target_os = "macos")]
+    pub(super) profile5: bool,
     pub(super) time_base: ffi::AVRational,
     video_hw: Option<VideoHwDecodeContext>,
     hardware_decode_mode: HardwareDecodeMode,

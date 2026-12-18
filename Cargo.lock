@@ -2254,6 +2254,7 @@ dependencies = [
  "taffy",
  "thiserror 2.0.18",
  "tiny-skia-path",
+ "tiny-video-color",
  "ttf-parser",
  "unicode-segmentation",
  "url",
@@ -2339,8 +2340,6 @@ dependencies = [
 [[package]]
 name = "gpui_platform_apple"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40c66e5c761edd470af0006b280667165bc660767e4baf1f426eed6315ee7c52"
 dependencies = [
  "anyhow",
  "async-task",
@@ -2355,11 +2354,13 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_util",
+ "half",
  "image",
  "libc",
  "log",
  "mach2 0.6.0",
  "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-text",
@@ -6151,6 +6152,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tiny-video-color",
  "tokio",
  "tracing",
 ]
@@ -6163,6 +6165,7 @@ dependencies = [
  "ashpd 0.13.13",
  "async-channel",
  "directories",
+ "dolby_vision",
  "embed-resource",
  "futures-lite",
  "gilrs",
@@ -6174,6 +6177,8 @@ dependencies = [
  "image",
  "objc2-core-foundation",
  "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
  "percent-encoding",
  "raw-window-handle",
  "reqwest",
@@ -6220,6 +6225,10 @@ dependencies = [
  "bytemuck",
  "strict-num",
 ]
+
+[[package]]
+name = "tiny-video-color"
+version = "0.1.0"
 
 [[package]]
 name = "tinystr"
