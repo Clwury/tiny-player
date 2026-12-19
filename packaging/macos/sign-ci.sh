@@ -9,7 +9,7 @@ for key in "${keys[@]}"; do
     if [[ -n "${!key:-}" ]]; then count=$((count + 1)); fi
 done
 if [[ $count == 0 ]]; then
-    echo "::warning::No Developer ID configured. The macOS archive is ad-hoc signed."
+    echo "::warning::No Developer ID configured. The macOS app and DMG are ad-hoc signed."
     exit 0
 fi
 if [[ $count != ${#keys[@]} ]]; then

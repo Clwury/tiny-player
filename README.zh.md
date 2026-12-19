@@ -128,7 +128,7 @@ AppImage 内嵌 GitHub Release 更新信息，并提供同名 `.zsync`，供外�
 
 ### macOS 应用包与源码构建
 
-解压 `tiny-player-<version>-macos-arm64.zip`，将 `Tiny Player.app` 移至“应用程序”。下载时请核对同名 SHA-256 文件和发布说明里的签名状态。临时签名包未经 Apple 公证，系统可能阻止打开。
+双击打开 `tiny-player-<version>-macos-arm64.dmg`，将 `Tiny Player.app` 拖到镜像中的“应用程序”快捷方式上，复制完成后推出镜像。如果下载的是 ZIP，解压后将应用移至“应用程序”。下载时请核对同名 SHA-256 文件和发布说明里的签名状态。临时签名包未经 Apple 公证，系统可能阻止打开。
 
 按 `⌘,` 打开设置，按 `⌃⌘F` 切换全屏。关闭最后一个窗口后，点按 Dock 图标可重新打开主窗口。
 
@@ -141,7 +141,7 @@ cargo run --locked --bin tiny-player
 
 默认先尝试 VideoToolbox，失败后回退软件解码。Metal 原生采样 8 位和 10 位双平面视频，支持 HDR10、HLG 与 Dolby Vision Profile 5。支持 EDR 的屏幕可显示更亮的高光，其他屏幕使用 SDR 色调映射。Profile 7/8 使用兼容基础层，不合成 FEL。详见 [macOS 播放与验证](docs/gpui-video-macos.md)。
 
-运行 `bash scripts/package-macos.sh` 可在 `dist/` 生成应用包和校验文件。依赖、签名、公证和 CI 详见 [macOS 打包说明](docs/macos-packaging.md)。
+运行 `bash scripts/package-macos.sh` 可在 `dist/` 生成 DMG、ZIP 和各自的 SHA-256 校验文件。依赖、签名、公证和 CI 详见 [macOS 打包说明](docs/macos-packaging.md)。
 
 ### 从源码运行
 

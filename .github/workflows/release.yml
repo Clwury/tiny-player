@@ -272,6 +272,8 @@ jobs:
             "tiny-player-$RELEASE_VERSION-windows-x86_64.zip.sha256"
             "tiny-player-$RELEASE_VERSION-macos-arm64.zip"
             "tiny-player-$RELEASE_VERSION-macos-arm64.zip.sha256"
+            "tiny-player-$RELEASE_VERSION-macos-arm64.dmg"
+            "tiny-player-$RELEASE_VERSION-macos-arm64.dmg.sha256"
           )
           for asset in "${assets[@]}"; do test -s "$asset"; done
           python3 -B ../packaging/linux/appimage.py --verify-zsync \
@@ -280,7 +282,8 @@ jobs:
             "tiny-player-$RELEASE_VERSION-linux-x86_64.tar.gz.sha256" \
             "tiny-player-$RELEASE_VERSION-linux-x86_64.AppImage.sha256" \
             "tiny-player-$RELEASE_VERSION-windows-x86_64.zip.sha256" \
-            "tiny-player-$RELEASE_VERSION-macos-arm64.zip.sha256"
+            "tiny-player-$RELEASE_VERSION-macos-arm64.zip.sha256" \
+            "tiny-player-$RELEASE_VERSION-macos-arm64.dmg.sha256"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           Linux: x86_64 GNU/Linux, glibc 2.39 or newer; extract the entire tar.gz or chmod +x the AppImage and run it.
           Without FUSE, run the AppImage with --appimage-extract-and-run. The static runtime needs no libfuse2, but normal mounting still needs FUSE.
@@ -288,8 +291,9 @@ jobs:
           AppImage updates: close the app and replace the file; settings and caches are shared with the tar.gz package. No automatic menu installation or updates, or double-click support, are guaranteed.
           AppImage update information and the matching .zsync file are included for external AppImageUpdate tools.
           Windows: Windows 10 22H2 / Windows 11 x64; extract the entire ZIP and run tiny-player.exe.
-          macOS 13 or newer on Apple Silicon. Extract Tiny Player.app and move it to Applications.
-          macOS signature is $MACOS_SIGNATURE. Gatekeeper may block ad-hoc builds.
+          On Apple Silicon with macOS 13 or newer, open the DMG, drag Tiny Player.app to Applications and eject the image.
+          You can also extract the ZIP and move Tiny Player.app to Applications.
+          Signing status for the macOS app and disk image is $MACOS_SIGNATURE. Gatekeeper may block ad-hoc builds.
 
           Built from commit $GITHUB_SHA. Packages include their native dependencies, assets and build metadata.
           SHA256 checksum files are attached.

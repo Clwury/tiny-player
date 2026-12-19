@@ -128,7 +128,7 @@ The script prepares native dependencies and generates the application directory 
 
 ### macOS App and Source Build
 
-Extract `tiny-player-<version>-macos-arm64.zip` and move `Tiny Player.app` to Applications. Check the matching SHA-256 file and the signature status in the release notes. Gatekeeper may block ad-hoc builds without Apple notarization.
+Open `tiny-player-<version>-macos-arm64.dmg`, drag `Tiny Player.app` onto the Applications shortcut, then eject the disk image. If you downloaded the ZIP, extract it and move the app to Applications. Check the matching SHA-256 file and the signature status in the release notes. Gatekeeper may block ad-hoc builds without Apple notarization.
 
 Press `⌘,` for settings and `⌃⌘F` for fullscreen. Click the Dock icon to reopen the main window after closing the last window.
 
@@ -141,7 +141,7 @@ cargo run --locked --bin tiny-player
 
 Auto tries VideoToolbox first and falls back to software decoding. Metal samples native 8-bit and 10-bit video planes and supports HDR10, HLG and Dolby Vision Profile 5. Highlights use available EDR headroom or map to SDR. Profiles 7 and 8 use the compatible base layer without FEL reconstruction. See [macOS playback and tests](docs/gpui-video-macos.md).
 
-Run `bash scripts/package-macos.sh` to build a ZIP and checksum in `dist/`. See [macOS packaging](docs/macos-packaging.md) for dependencies, signing, notarization and CI.
+Run `bash scripts/package-macos.sh` to build the DMG, ZIP and their SHA-256 files in `dist/`. See [macOS packaging](docs/macos-packaging.md) for dependencies, signing, notarization and CI.
 
 ### Running from Source
 

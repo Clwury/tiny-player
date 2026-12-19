@@ -2,16 +2,23 @@
 
 [本地脚本](../scripts/package-macos.sh)和 [GitHub Actions](../.github/workflows/macos.yml) 共用构建、重定位、签名与解包检查。参考了 [Plays 的 macOS 打包脚本](https://github.com/velocityzen/Plays/blob/53d9fc03893450581636c7f1838af57b135fb8bf/script/bundle-macos)和[签名流程](https://github.com/velocityzen/Plays/blob/53d9fc03893450581636c7f1838af57b135fb8bf/script/sign-macos)。
 
-## 构建 arm64 ZIP
+## 构建 arm64 DMG 和 ZIP
 
 在 Apple Silicon Mac 上安装 Xcode Command Line Tools、Rust 1.100 或更新版本、Python 3.11 或更新版本、pkg-config。在项目根目录运行以下命令。
 
 ```sh
 bash scripts/package-macos.sh
-(cd dist && shasum -a 256 -c tiny-player-*-macos-arm64.zip.sha256)
+(cd dist && shasum -a 256 -c tiny-player-*-macos-arm64.dmg.sha256 tiny-player-*-macos-arm64.zip.sha256)
 ```
 
-脚本从根目录 `Cargo.toml` 读取版本。产物为 `dist/tiny-player-<version>-macos-arm64.zip` 和同名 `.sha256`。解压后将整个 `Tiny Player.app` 移至“应用程序”。最低系统版本配置为 macOS 13.0。本地仅验证了 Apple Silicon。脚本按本机架构构建，CI 仅发布 arm64。
+脚本从根目录 `Cargo.toml` 读取版本，用同一个已签名的 `Tiny Player.app` 在 `dist/` 下生成两种安装包，每种都有同名 `.sha256` 校验文件。
+
+| 文件 | 安装方法 |
+| --- | --- |
+| `tiny-player-<version>-macos-arm64.dmg` | 双击打开，将 `Tiny Player.app` 拖到 `Applications` 快捷方式上，复制完成后推出镜像。 |
+| `tiny-player-<version>-macos-arm64.zip` | 解压并将整个 `Tiny Player.app` 移至“应用程序”。 |
+
+最低系统版本为 macOS 13.0。脚本按本机架构构建，本地仅验证了 Apple Silicon，CI 仅发布 arm64。
 
 应用标识为 `dev.tiny-player.TinyPlayer`。Info.plist 使用三段数字版本，保留带预发布后缀的 `TinyPlayerVersion`，构建号取 `GITHUB_RUN_NUMBER`，本机默认为 1。已有的用户配置与缓存路径不变。
 
@@ -36,7 +43,9 @@ python3 -B -m unittest discover -s packaging/macos -p 'test_*.py' -v
 
 [组装脚本](../packaging/macos/bundle.py)从主程序递归收集动态库，只接受系统路径和本项目 SDK 的六个 FFmpeg 库。主程序经 `@executable_path/../Frameworks` 加载库，库之间使用 `@loader_path`。检查包括库清单、架构、安装名、最低系统版本、RPATH 和签名。遇到意外的 Homebrew 或 Vulkan 链接时任务失败。
 
-`Contents/Resources` 包含资源文件、图标、构建信息与许可材料。脚本先签动态库，再签应用，最后压缩并解包到带空格和中文的目录。解包后再次检查依赖与签名，使用最小环境运行 `--check-bundle` 验证图标、播放资源与 FFmpeg 初始化。该命令不打开窗口或读取用户账号。
+`Contents/Resources` 包含资源文件、图标、构建信息与许可材料。脚本先签动态库，再签应用。ZIP 会解压到带空格和中文的目录。DMG 使用系统自带的 `hdiutil` 创建只读压缩镜像，无需打开 Finder。脚本验证镜像签名与校验和，只读挂载并检查 `Applications` 是否指向 `/Applications`，将应用复制到临时目录后卸载镜像。
+
+脚本对两份安装副本分别检查依赖与签名，并使用最小环境运行 `--check-bundle` 验证图标、播放资源与 FFmpeg 初始化。检查不会打开窗口、读取用户账号或改动 `/Applications` 下的现有应用。
 
 ```sh
 codesign --verify --strict --deep --verbose=2 "/Applications/Tiny Player.app"
@@ -69,8 +78,8 @@ codesign --verify --strict --deep "$app"
 
 默认使用 ad-hoc 临时签名，适合本地验证。下载后的临时签名包可能被 Gatekeeper 阻止。正式分发前请准备 Developer ID Application 证书、包含 `notarytool` 和 `stapler` 的 Xcode 工具以及预先保存在钥匙串的公证凭据。
 
-- `TINY_MACOS_SIGN_IDENTITY` 指定签名身份。配置后启用 hardened runtime 和时间戳。
-- `TINY_MACOS_NOTARY_PROFILE` 指定钥匙串里的 `notarytool` 配置。设置它会将签名包提交给 Apple 并等待结果。仅在接受后装订与验证票据、执行 Gatekeeper 检查并创建最终 ZIP。
+- `TINY_MACOS_SIGN_IDENTITY` 指定 Developer ID Application 签名身份。应用和动态库启用 hardened runtime。DMG 使用独立标识 `dev.tiny-player.TinyPlayer.dmg` 签名。两者都带有安全时间戳。
+- `TINY_MACOS_NOTARY_PROFILE` 指定钥匙串里的 `notarytool` 配置。脚本先通过临时 ZIP 提交应用公证，装订并验证应用票据后生成分发用 ZIP 和 DMG，再单独提交已签名的 DMG 公证并装订镜像票据。两者都通过 Gatekeeper 检查后才输出最终安装包及校验文件。详见 [Apple 的 macOS 软件分发指南](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)。
 - `TINY_MACOS_KEYCHAIN` 可选，指定包含上述身份和配置的钥匙串。
 
 已准备好凭据且要提交公证时运行以下命令。
@@ -83,7 +92,7 @@ bash scripts/package-macos.sh
 
 ## CI 与发布
 
-`dev` 推送、PR 和手动运行会在 [GitHub 托管的 macOS 15 arm64 运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)上构建和验证临时签名包，上传 `release-macos`。有 Xcode Metal 工具链时，CI 还会离线编译应用内嵌的着色器。普通 CI 不运行依赖物理 GPU、图形会话和音频设备的忽略用例。合并重要渲染改动前可在本机运行上方链接里的硬件与窗口测试。
+`dev` 推送、PR 和手动运行会在 [GitHub 托管的 macOS 15 arm64 运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)上构建和验证临时签名包，将 DMG、ZIP 及各自的 SHA-256 文件一并上传到 `release-macos`。有 Xcode Metal 工具链时，CI 还会离线编译应用内嵌的着色器。普通 CI 不运行依赖物理 GPU、图形会话和音频设备的忽略用例。合并重要渲染改动前可在本机运行上方链接里的硬件与窗口测试。
 
 [发布工作流](../.github/workflows/release.yml)复用该任务。仅在 `master` 的发布步骤向[签名脚本](../packaging/macos/sign-ci.sh)提供以下 GitHub Actions Secrets。请勿将证书或密钥文件提交至仓库。
 

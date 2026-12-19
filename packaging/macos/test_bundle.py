@@ -4,7 +4,7 @@ import plistlib
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import bundle
 
@@ -56,11 +56,70 @@ class BundleTests(unittest.TestCase):
                         bundle.relocate(root / "main", root, True)
 
     def test_rejected_notarization_cannot_be_stapled(self):
-        with patch.object(bundle, "archive"), patch.object(bundle, "run") as run:
-            with patch.object(bundle, "output", return_value='{"status":"Invalid"}'):
-                with self.assertRaises(RuntimeError):
-                    bundle.notarize(Path("test.app"), Path("."), "test")
-            run.assert_not_called()
+        for target in (Path("test.app"), Path("test.dmg")):
+            with self.subTest(target=target), patch.object(bundle, "archive"), patch.object(bundle, "run") as run:
+                with patch.object(bundle, "output", return_value='{"status":"Invalid"}'):
+                    with self.assertRaises(RuntimeError):
+                        bundle.notarize(target, Path("."), "test")
+                run.assert_not_called()
+
+    def test_dmg_has_its_own_signature_and_notarization_ticket(self):
+        image = Path("Tiny Player.dmg")
+        with (
+            patch.dict(os.environ, TINY_MACOS_KEYCHAIN="release.keychain-db"),
+            patch.object(bundle, "run") as run,
+            patch.object(bundle, "output", return_value='{"status":"Accepted"}') as output,
+        ):
+            bundle.sign(image, "Developer ID Application")
+            bundle.notarize(image, Path("."), "profile")
+        run.assert_has_calls([
+            call("codesign", "--force", "--sign", "Developer ID Application", "--timestamp",
+                 "--keychain", "release.keychain-db", "--identifier", f"{bundle.BUNDLE_ID}.dmg", image),
+            call("xcrun", "stapler", "staple", image),
+            call("xcrun", "stapler", "validate", image),
+            call("spctl", "--assess", "--type", "open", "--context", "context:primary-signature",
+                 "--verbose=2", image),
+        ])
+        output.assert_called_once_with(
+            "xcrun", "notarytool", "submit", image, "--keychain-profile", "profile",
+            "--keychain", "release.keychain-db", "--wait", "--output-format", "json",
+        )
+
+    def test_dmg_rejects_bad_shortcut_or_app_and_always_detaches(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(bundle, "run") as run:
+            temp = Path(work)
+            mount = temp / "Mounted DMG"
+            mount.mkdir()
+            shortcut = mount / "Applications"
+            shortcut.symlink_to("/tmp")
+            with self.assertRaisesRegex(ValueError, "Applications"):
+                bundle.verify_dmg(temp / "test.dmg", "arm64", temp)
+            run.assert_called_with("hdiutil", "detach", "-quiet", mount)
+
+            run.reset_mock()
+            shortcut.unlink()
+            shortcut.symlink_to("/Applications")
+            (mount / "Tiny Player.app").symlink_to(temp)
+            with self.assertRaisesRegex(ValueError, "Tiny Player.app"):
+                bundle.verify_dmg(temp / "test.dmg", "arm64", temp)
+            run.assert_called_with("hdiutil", "detach", "-quiet", mount)
+
+    def test_dmg_install_is_checked_after_ejecting_the_volume(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(bundle, "run") as run:
+            temp = Path(work)
+            mount = temp / "Mounted DMG"
+            app = mount / "Tiny Player.app"
+            app.mkdir(parents=True)
+            (mount / "Applications").symlink_to("/Applications")
+            installed = temp / "Test Applications" / app.name
+            with patch.object(bundle, "smoke_test") as smoke:
+                run.attach_mock(smoke, "check_install")
+                bundle.verify_dmg(temp / "test.dmg", "arm64", temp)
+            run.assert_has_calls([
+                call("ditto", app, installed),
+                call("hdiutil", "detach", "-quiet", mount),
+                call.check_install(installed, "arm64", temp),
+            ])
 
     def test_signing_is_opt_in_and_partial_credentials_fail(self):
         script = Path(__file__).with_name("sign-ci.sh")

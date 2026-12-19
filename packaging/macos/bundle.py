@@ -1,4 +1,4 @@
-"""Assemble, relocate, sign and smoke-test a native Tiny Player app."""
+"""Build and verify a macOS ZIP and drag-to-install DMG from one signed app."""
 from __future__ import annotations
 
 import hashlib
@@ -16,6 +16,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 NAME = "Tiny Player"
+BUNDLE_ID = "dev.tiny-player.TinyPlayer"
 EXECUTABLE = "tiny-player"
 SDK = ROOT / "target/macos-ffmpeg"
 LIBRARY = re.compile(r"lib(?:avcodec|avformat|avutil|avfilter|swscale|swresample)\.[0-9]+\.dylib")
@@ -38,7 +39,7 @@ def bundle_plist(version: str, build: str) -> dict:
         "CFBundleDisplayName": NAME,
         "CFBundleName": NAME,
         "CFBundleExecutable": EXECUTABLE,
-        "CFBundleIdentifier": "dev.tiny-player.TinyPlayer",
+        "CFBundleIdentifier": BUNDLE_ID,
         "CFBundlePackageType": "APPL",
         "CFBundleIconFile": "TinyPlayer.icns",
         "CFBundleInfoDictionaryVersion": "6.0",
@@ -159,24 +160,34 @@ def rust_notices(target: Path, arch: str) -> None:
             print("\n", *names, "", body, sep="\n", file=notices)
 
 
-def sign(app: Path, identity: str) -> None:
+def sign(target: Path, identity: str) -> None:
     args = ["codesign", "--force", "--sign", identity]
     if identity != "-":
-        args.extend(["--options", "runtime", "--timestamp"])
+        args.append("--timestamp")
         if keychain := os.environ.get("TINY_MACOS_KEYCHAIN"):
             args.extend(["--keychain", keychain])
-    for binary in sorted((app / "Contents/Frameworks").iterdir()):
-        run(*args, binary)
-    run(*args, app)
+    if target.suffix == ".dmg":
+        args.extend(["--identifier", f"{BUNDLE_ID}.dmg"])
+    else:
+        if identity != "-":
+            args.extend(["--options", "runtime"])
+        for binary in sorted((target / "Contents/Frameworks").iterdir()):
+            run(*args, binary)
+    run(*args, target)
 
 
 def archive(app: Path, target: Path) -> None:
     run("ditto", "-c", "-k", "--keepParent", "--sequesterRsrc", app, target)
 
 
-def notarize(app: Path, temp: Path, profile: str) -> None:
-    submitted = temp / "submission.zip"
-    archive(app, submitted)
+def notarize(target: Path, temp: Path, profile: str) -> None:
+    if target.suffix == ".dmg":
+        submitted = target
+        assessment = ["--type", "open", "--context", "context:primary-signature"]
+    else:
+        submitted = temp / "submission.zip"
+        archive(target, submitted)
+        assessment = ["--type", "execute"]
     args = ["--keychain-profile", profile]
     if keychain := os.environ.get("TINY_MACOS_KEYCHAIN"):
         args.extend(["--keychain", keychain])
@@ -184,12 +195,40 @@ def notarize(app: Path, temp: Path, profile: str) -> None:
                                  *args, "--wait", "--output-format", "json"))
     if response.get("status") != "Accepted":
         raise RuntimeError(f"notarization was not accepted: {response}")
-    run("xcrun", "stapler", "staple", app)
-    run("xcrun", "stapler", "validate", app)
-    run("spctl", "--assess", "--type", "execute", "--verbose=2", app)
+    run("xcrun", "stapler", "staple", target)
+    run("xcrun", "stapler", "validate", target)
+    run("spctl", "--assess", *assessment, "--verbose=2", target)
 
 
-def package(executable: Path) -> Path:
+def smoke_test(app: Path, arch: str, home: Path) -> None:
+    audit(app, arch)
+    # No Homebrew, user settings or dyld overrides.
+    run(app / "Contents/MacOS" / EXECUTABLE, "--check-bundle",
+        cwd=app.parent, env={"HOME": str(home), "PATH": "/usr/bin:/bin"}, timeout=20)
+
+
+def verify_dmg(image: Path, arch: str, temp: Path) -> None:
+    run("codesign", "--verify", "--strict", "--verbose=2", image)
+    run("hdiutil", "verify", "-quiet", image)
+    mount = temp / "Mounted DMG"
+    installed = temp / "Test Applications" / f"{NAME}.app"
+    run("hdiutil", "attach", "-quiet", "-readonly", "-nobrowse", "-noautoopen",
+        "-mountpoint", mount, image)
+    try:
+        link = mount / "Applications"
+        if not link.is_symlink() or link.readlink() != Path("/Applications"):
+            raise ValueError("DMG must link Applications to /Applications")
+        app = mount / installed.name
+        if app.is_symlink() or not app.is_dir():
+            raise ValueError(f"DMG must contain {app.name}")
+        run("ditto", app, installed)
+    finally:
+        run("hdiutil", "detach", "-quiet", mount)
+    # The copied app must still work after the user ejects the image.
+    smoke_test(installed, arch, temp)
+
+
+def package(executable: Path) -> tuple[Path, Path]:
     arch = platform.machine()
     if sys.platform != "darwin" or arch not in ("arm64", "x86_64"):
         raise RuntimeError("a native macOS build is required")
@@ -204,7 +243,9 @@ def package(executable: Path) -> Path:
     stem = f"tiny-player-{version}-macos-{arch}"
     with tempfile.TemporaryDirectory(dir=out) as work:
         temp = Path(work)
-        app = temp / f"{NAME}.app"
+        # Only the app and the installation shortcut belong on the volume.
+        volume = temp / "volume"
+        app = volume / f"{NAME}.app"
         contents = app / "Contents"
         binary = contents / "MacOS" / EXECUTABLE
         resources = contents / "Resources"
@@ -241,18 +282,30 @@ def package(executable: Path) -> Path:
         archive(app, zip_path)
         moved = temp / "Relocated 应用"
         run("ditto", "-x", "-k", zip_path, moved)
-        relocated = moved / app.name
-        audit(relocated, arch)
-        # Test from a fresh working directory with no Homebrew or dyld overrides.
-        run(relocated / "Contents/MacOS" / EXECUTABLE, "--check-bundle",
-            cwd=moved, env={"HOME": str(temp), "PATH": "/usr/bin:/bin"}, timeout=20)
-        checksum = hashlib.sha256(zip_path.read_bytes()).hexdigest()
-        archive_path = out / zip_path.name
-        zip_path.replace(archive_path)
-        (out / (zip_path.name + ".sha256")).write_text(f"{checksum}  {zip_path.name}\n")
+        smoke_test(moved / app.name, arch, temp)
+
+        dmg_path = temp / f"{stem}.dmg"
+        (volume / "Applications").symlink_to("/Applications", target_is_directory=True)
+        run("hdiutil", "create", "-quiet", "-fs", "HFS+", "-format", "UDZO",
+            "-volname", NAME, "-srcfolder", volume, dmg_path)
+        sign(dmg_path, identity)
+        if profile:
+            notarize(dmg_path, temp, profile)
+        verify_dmg(dmg_path, arch, temp)
+
+        # Hash final, stapled bytes only after both installations passed.
+        for artifact in (zip_path, dmg_path):
+            with artifact.open("rb") as source:
+                digest = hashlib.file_digest(source, "sha256").hexdigest()
+            (temp / f"{artifact.name}.sha256").write_text(f"{digest}  {artifact.name}\n")
+        for artifact in (zip_path, dmg_path):
+            artifact.replace(out / artifact.name)
+            checksum = temp / f"{artifact.name}.sha256"
+            checksum.replace(out / checksum.name)
         print(info)
-        return archive_path
+        return out / zip_path.name, out / dmg_path.name
 
 
 if __name__ == "__main__":
-    print(package(Path(sys.argv[1]).resolve(strict=True)))
+    for path in package(Path(sys.argv[1]).resolve(strict=True)):
+        print(path)
