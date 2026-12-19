@@ -35,7 +35,7 @@ pub use user::{
     UserItemsSort, UserView, UserViewImageTags, UserViews, VideoItemType,
 };
 
-const DEFAULT_CLIENT_NAME: &str = "Tiny Player";
+const DEFAULT_CLIENT_NAME: &str = crate::app_metadata::APP_NAME;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Debug)]
@@ -61,7 +61,10 @@ impl EmbyClient {
             .context("创建 Emby HTTP 客户端失败")?;
 
         Ok(Self {
-            client_name: client_name_from_args(args),
+            client_name: resolve_client_name(
+                args,
+                crate::app_metadata::bundle_client_name().as_deref(),
+            ),
             device_id,
             device_name: device_name_from_system_name(sysinfo::System::name().as_deref()),
             http,
@@ -398,7 +401,10 @@ impl EmbyClient {
     }
 }
 
-fn client_name_from_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> String {
+fn resolve_client_name(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+    bundle_name: Option<&str>,
+) -> String {
     let mut args = args.into_iter().peekable();
     let mut name = None;
     while let Some(argument) = args.next() {
@@ -417,28 +423,25 @@ fn client_name_from_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> 
         }
     }
     name.as_deref()
-        .map(str::trim)
-        .filter(|name| {
-            // Client is a quoted value in the comma-separated authorization header.
-            !name.is_empty()
-                && !name.chars().any(|character| {
-                    character.is_control() || matches!(character, '"' | '\\' | ',')
-                })
-        })
+        .and_then(valid_authorization_name)
+        .or_else(|| bundle_name.and_then(valid_authorization_name))
         .unwrap_or(DEFAULT_CLIENT_NAME)
         .to_owned()
 }
 
+// Client and Device are quoted values in the comma-separated authorization header.
+fn valid_authorization_name(name: &str) -> Option<&str> {
+    let name = name.trim();
+    (!name.is_empty()
+        && !name
+            .chars()
+            .any(|character| character.is_control() || matches!(character, '"' | '\\' | ',')))
+    .then_some(name)
+}
+
 fn device_name_from_system_name(system_name: Option<&str>) -> String {
     system_name
-        .map(str::trim)
-        .filter(|name| {
-            // Device is a quoted value in the comma-separated authorization header.
-            !name.is_empty()
-                && !name.chars().any(|character| {
-                    character.is_control() || matches!(character, '"' | '\\' | ',')
-                })
-        })
+        .and_then(valid_authorization_name)
         .unwrap_or(std::env::consts::OS)
         .to_owned()
 }
@@ -511,10 +514,38 @@ fn api_url(endpoint: &ServerEndpoint, path_segments: &[&str]) -> Result<url::Url
 mod client_name_tests {
     use std::ffi::OsString;
 
-    use super::{DEFAULT_CLIENT_NAME, EmbyClient, VERSION, client_name_from_args};
+    use super::{DEFAULT_CLIENT_NAME, EmbyClient, VERSION, resolve_client_name};
 
     fn parse(args: &[&str]) -> String {
-        client_name_from_args(args.iter().map(OsString::from))
+        resolve_client_name(args.iter().map(OsString::from), None)
+    }
+
+    #[test]
+    fn client_name_prefers_a_valid_argument_then_the_bundle_setting() {
+        let bundle = Some("  客厅播放器  ");
+        assert_eq!(resolve_client_name([], bundle), "客厅播放器");
+        assert_eq!(
+            resolve_client_name(["--client-name=Override"].map(OsString::from), bundle),
+            "Override"
+        );
+        for arg in [
+            "-psn_0_123",
+            "--client-name",
+            "--client-name=",
+            "--client-name=A,B",
+        ] {
+            assert_eq!(
+                resolve_client_name([OsString::from(arg)], bundle),
+                "客厅播放器"
+            );
+        }
+    }
+
+    #[test]
+    fn client_name_rejects_empty_or_unsafe_bundle_values() {
+        for name in ["", "  ", "A\r\nB", "A\"B", "A\\B", "A,B"] {
+            assert_eq!(resolve_client_name([], Some(name)), DEFAULT_CLIENT_NAME);
+        }
     }
 
     #[test]
@@ -556,10 +587,13 @@ mod client_name_tests {
         use std::os::unix::ffi::OsStringExt;
 
         assert_eq!(
-            client_name_from_args([
-                OsString::from("--client-name"),
-                OsString::from_vec(vec![0xff])
-            ]),
+            resolve_client_name(
+                [
+                    OsString::from("--client-name"),
+                    OsString::from_vec(vec![0xff])
+                ],
+                None
+            ),
             DEFAULT_CLIENT_NAME
         );
     }

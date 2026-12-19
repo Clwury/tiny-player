@@ -199,8 +199,10 @@ For Windows development, meet the Windows build requirements above, then prepare
 cargo run --locked
 ```
 
-Use `--client-name "My Player"` (or `--client-name=MyPlayer`) to set the client name
-reported to Emby. It defaults to `Tiny Player` when omitted or empty. For example:
+Use `--client-name "My Player"` or `--client-name=MyPlayer` to set the name reported
+to Emby. On macOS, double-clicking the app uses the [`client-name` string in
+Info.plist](docs/macos-packaging.md#自定义-emby-客户端名称). A valid command-line
+value takes precedence. The default is `Tiny Player`.
 
 ```sh
 cargo run --locked -- --client-name "My Player"

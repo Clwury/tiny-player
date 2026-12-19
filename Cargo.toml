@@ -57,7 +57,7 @@ gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders"] 
 objc2-core-foundation = "0.3.2"
 objc2-core-video = "0.3.2"
 gpui_platform_apple = "=0.3.0"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSProcessInfo", "NSString", "NSObject"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSBundle", "NSProcessInfo", "NSString", "NSObject"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLCommandBuffer", "objc2-core-foundation"] }

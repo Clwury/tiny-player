@@ -194,8 +194,9 @@ Windows 开发环境在满足上述 Windows 构建条件后，先准备依赖与
 cargo run --locked
 ```
 
-通过 `--client-name "自定义名称"`（或 `--client-name=自定义名称`）设置上报给 Emby 的
-客户端名称；未提供或名称为空时使用 `Tiny Player`。例如：
+通过 `--client-name "自定义名称"` 或 `--client-name=自定义名称` 设置上报给 Emby 的客户端名称。
+在 macOS 上，双击应用时会读取 [Info.plist 中的 `client-name`](docs/macos-packaging.md#自定义-emby-客户端名称)。
+有效的命令行参数优先。没有有效设置时使用 `Tiny Player`。
 
 ```sh
 cargo run --locked -- --client-name "My Player"

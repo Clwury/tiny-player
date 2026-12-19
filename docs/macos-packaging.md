@@ -43,6 +43,28 @@ codesign --verify --strict --deep --verbose=2 "/Applications/Tiny Player.app"
 "/Applications/Tiny Player.app/Contents/MacOS/tiny-player" --check-bundle
 ```
 
+## 自定义 Emby 客户端名称
+
+按 ⌘Q 完全退出应用，打开 `/Applications/Tiny Player.app/Contents/Info.plist`，修改顶层字典中已有的 `client-name` 字符串。
+
+```xml
+<key>client-name</key>
+<string>My Player</string>
+```
+
+修改 `Info.plist` 会使原签名失效。对自己构建的本地测试副本，可以在终端中完成修改和重新签名。如果应用安装在其他目录，请相应调整 `app` 的值。
+
+```sh
+app="/Applications/Tiny Player.app"
+plutil -replace client-name -string "My Player" "$app/Contents/Info.plist"
+codesign --force --sign - "$app"
+codesign --verify --strict --deep "$app"
+```
+
+重新双击图标后，Emby 请求中的客户端名称和 `User-Agent` 都会使用新值。有效的 `--client-name` 参数可覆盖本次启动的名称。应用会去掉名称首尾的空白，忽略非字符串、空值或包含控制字符、双引号、反斜杠、英文逗号的名称。两处均无有效名称时使用 `Tiny Player`。
+
+准备分发的应用应在签名和公证前设置好名称。
+
 ## Developer ID 签名和 Apple 公证
 
 默认使用 ad-hoc 临时签名，适合本地验证。下载后的临时签名包可能被 Gatekeeper 阻止。正式分发前请准备 Developer ID Application 证书、包含 `notarytool` 和 `stapler` 的 Xcode 工具以及预先保存在钥匙串的公证凭据。

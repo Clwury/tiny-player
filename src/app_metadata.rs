@@ -10,6 +10,19 @@ pub(crate) const APP_ICON_ASSET_PATH: &str = "icons/tiny-player.png";
 const PROJECT_QUALIFIER: &str = "dev";
 const PROJECT_ORGANIZATION: &str = "tiny-player";
 
+#[cfg(target_os = "macos")]
+pub(crate) fn bundle_client_name() -> Option<String> {
+    use objc2_foundation::{NSBundle, NSString, ns_string};
+
+    let name = NSBundle::mainBundle().objectForInfoDictionaryKey(ns_string!("client-name"))?;
+    Some(name.downcast_ref::<NSString>()?.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn bundle_client_name() -> Option<String> {
+    None
+}
+
 pub(crate) fn config_dir() -> Result<PathBuf> {
     Ok(project_dirs()?.config_dir().to_path_buf())
 }

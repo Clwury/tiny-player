@@ -15,6 +15,7 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(plistlib.loads(plistlib.dumps(info)), info)
         self.assertEqual(info["CFBundleShortVersionString"], "1.4.2")
         self.assertEqual(info["TinyPlayerVersion"], "1.4.2-rc.7")
+        self.assertEqual(info["client-name"], "Tiny Player")
         self.assertEqual(info["CFBundleVersion"], "125")
         self.assertEqual(info["LSMinimumSystemVersion"], "13.0")
         for version, build in [("0.1", "1"), ("1.2.3", "0"), ("1.2.3", "1/2")]:

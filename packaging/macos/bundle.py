@@ -47,6 +47,7 @@ def bundle_plist(version: str, build: str) -> dict:
         "CFBundleDevelopmentRegion": "en",
         "CFBundleLocalizations": ["en", "zh-Hans", "zh-Hant"],
         "TinyPlayerVersion": version,
+        "client-name": NAME,
         "LSMinimumSystemVersion": DEPLOYMENT,
         "LSApplicationCategoryType": "public.app-category.video",
         "NSHighResolutionCapable": True,
