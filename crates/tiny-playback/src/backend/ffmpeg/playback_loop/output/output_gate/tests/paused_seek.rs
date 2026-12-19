@@ -257,10 +257,19 @@ fn paused_av_seek_beyond_video_eof_publishes_last_frame_and_clears_loading() {
         seek.vo_queue.take_frame().unwrap().pts.unwrap().nsecs,
         5_900_000_000
     );
+    let events: Vec<_> = event_rx.try_iter().collect();
     assert!(
-        event_rx
-            .try_iter()
+        events
+            .iter()
             .any(|event| matches!(event.kind, BackendEventKind::Buffering(false)))
+    );
+    // The fresh reporter above makes a position update immediately due,
+    // even when the preview is prepared faster than POSITION_QUERY_INTERVAL.
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event.kind, BackendEventKind::PositionChanged(_))),
+        "previewing the last frame must preserve the reported seek target"
     );
     assert_eq!(seek.output.snapshot().state, PlaybackOutputState::Playing);
     assert!(seek.control.is_user_paused());

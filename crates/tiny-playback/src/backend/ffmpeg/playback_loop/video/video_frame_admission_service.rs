@@ -139,6 +139,8 @@ pub(super) fn admit_paused_final_video_frame(
     context
         .subtitle_pipeline
         .reset_cues_for_position(prepared.timeline_nsecs);
+    // The seek already reported the requested position. The retained frame
+    // anchors the video clock and subtitles, but must not rewind that position.
     service_video_clocked_decoded_video_frame(
         context.scheduler,
         context.control,
@@ -146,7 +148,7 @@ pub(super) fn admit_paused_final_video_frame(
         context.session_id,
         context.vo_queue,
         context.frame_presented,
-        context.position_reporter,
+        &mut PositionReporter::disabled(),
         context.event_tx,
         context.subtitle_pipeline,
         context.buffered_reporter,

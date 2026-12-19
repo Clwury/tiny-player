@@ -4,9 +4,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(test)]
-use std::thread;
-
 use ffmpeg_sys_next as ffi;
 
 use crate::render_host::{DecodedFrame, FramePts, VideoFrameTiming};
@@ -18,15 +15,6 @@ use super::{
     VULKAN_AUDIO_VIDEO_QUEUE_LIMIT_DURATION, VULKAN_AUDIO_VIDEO_QUEUE_TARGET_DURATION,
     VULKAN_DECODED_VIDEO_QUEUE_LIMIT_FRAMES, VULKAN_DECODED_VIDEO_QUEUE_TARGET_FRAMES,
 };
-#[cfg(test)]
-use super::{FfmpegControl, SCHEDULER_POLL_INTERVAL};
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum WaitStatus {
-    Ready,
-    Interrupted,
-}
 
 pub(super) struct QueuedVideoFrame {
     pub(super) frame: DecodedFrame,
@@ -305,6 +293,10 @@ impl PlaybackScheduler {
     }
 
     pub(super) fn ready_for(&self, timeline_nsecs: u64) -> bool {
+        self.ready_for_at(timeline_nsecs, Instant::now())
+    }
+
+    fn ready_for_at(&self, timeline_nsecs: u64, now: Instant) -> bool {
         if self.paused_at.is_some() {
             return false;
         }
@@ -314,7 +306,7 @@ impl PlaybackScheduler {
             .start_instant
             .checked_add(Duration::from_nanos(target_offset))
             .unwrap_or(self.start_instant);
-        Instant::now() >= target
+        now >= target
     }
 
     pub(super) fn presentation_timing(&self, frame: &QueuedVideoFrame) -> Option<VideoFrameTiming> {
@@ -344,48 +336,33 @@ impl PlaybackScheduler {
             .checked_sub(elapsed)
             .unwrap_or_else(Instant::now);
     }
-
-    #[cfg(test)]
-    pub(super) fn wait_until(
-        &mut self,
-        timeline_nsecs: u64,
-        control: &FfmpegControl,
-    ) -> WaitStatus {
-        let target_offset = (timeline_nsecs.saturating_sub(self.start_position_nsecs) as f64
-            / self.playback_rate) as u64;
-        loop {
-            if control.should_interrupt() {
-                return WaitStatus::Interrupted;
-            }
-            if control.is_paused() {
-                let paused_at = Instant::now();
-                if control.wait_while_paused() || control.has_pending_seek() {
-                    return WaitStatus::Interrupted;
-                }
-                let paused_for = paused_at.elapsed();
-                self.start_instant = self
-                    .start_instant
-                    .checked_add(paused_for)
-                    .unwrap_or(self.start_instant);
-                continue;
-            }
-
-            let target = self
-                .start_instant
-                .checked_add(Duration::from_nanos(target_offset))
-                .unwrap_or(self.start_instant);
-            let now = Instant::now();
-            if now >= target {
-                return WaitStatus::Ready;
-            }
-            thread::sleep((target - now).min(SCHEDULER_POLL_INTERVAL));
-        }
-    }
 }
 
 #[cfg(test)]
 mod scheduler_pause_tests {
     use super::*;
+
+    #[test]
+    fn playback_scheduler_reports_ready_for_past_frames() {
+        let scheduler = PlaybackScheduler::new(1_000_000_000);
+        assert!(scheduler.ready_for(500_000_000));
+    }
+
+    #[test]
+    fn playback_scheduler_holds_target_while_paused() {
+        let mut scheduler = PlaybackScheduler::new(0);
+        let start = scheduler.start_instant;
+        let resume = start + Duration::from_millis(80);
+        let target = 40_000_000;
+
+        scheduler.set_paused_at(true, start + Duration::from_millis(10));
+        assert!(!scheduler.ready_for_at(target, resume));
+        assert_eq!(scheduler.current_timeline_at(resume), 10_000_000);
+
+        scheduler.set_paused_at(false, resume);
+        assert!(!scheduler.ready_for_at(target, resume + Duration::from_millis(29)));
+        assert!(scheduler.ready_for_at(target, resume + Duration::from_millis(30)));
+    }
 
     #[test]
     fn long_user_pause_excludes_coordinator_work_without_double_counting_waits() {

@@ -19,35 +19,6 @@ fn video_only_scheduler_scales_time_and_preserves_rate_across_seek_and_pause() {
 }
 
 #[test]
-fn playback_scheduler_holds_target_while_paused() {
-    let control = Arc::new(FfmpegControl::new(PlaybackSessionId::default()));
-    let waiting_control = Arc::clone(&control);
-    let (done_tx, done_rx) = mpsc::channel();
-
-    let handle = thread::spawn(move || {
-        let mut scheduler = PlaybackScheduler::new(0);
-        let status = scheduler.wait_until(40_000_000, &waiting_control);
-        done_tx
-            .send(status)
-            .expect("scheduler result receiver open");
-    });
-
-    thread::sleep(Duration::from_millis(10));
-    control.set_user_paused(true);
-    thread::sleep(Duration::from_millis(70));
-    assert!(done_rx.try_recv().is_err());
-
-    control.set_user_paused(false);
-    assert_eq!(
-        done_rx
-            .recv_timeout(Duration::from_millis(100))
-            .expect("scheduler should resume after unpause"),
-        WaitStatus::Ready
-    );
-    handle.join().expect("scheduler thread should finish");
-}
-
-#[test]
 fn rebuffer_pause_delay_keeps_scheduler_from_fast_forwarding_one_second() {
     let mut scheduler = PlaybackScheduler::new(5_000_000_000);
     scheduler.set_elapsed_for_test(Duration::from_millis(1_200));

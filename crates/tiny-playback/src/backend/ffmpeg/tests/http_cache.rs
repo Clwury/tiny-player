@@ -894,14 +894,3 @@ fn content_range_parser_reads_unknown_total_and_rejects_invalid_ranges() {
     );
     assert_eq!(content_range_from_headers(&headers), None);
 }
-
-#[test]
-fn playback_scheduler_reports_ready_for_past_frames() {
-    let mut scheduler = PlaybackScheduler::new(1_000_000_000);
-    let control = FfmpegControl::new(PlaybackSessionId::default());
-
-    assert_eq!(
-        scheduler.wait_until(500_000_000, &control),
-        WaitStatus::Ready
-    );
-}

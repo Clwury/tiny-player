@@ -12,12 +12,12 @@ use std::{
 
 use crate::render_host::{PlaybackSessionId, VideoOutputQueue};
 
+#[cfg(test)]
+use super::DEFAULT_PLAYBACK_VOLUME;
 use super::{
     BackendError, BackendEvent, BackendEventKind, PLAYBACK_VOLUME_SCALE, PlaybackCacheConfig,
     PlaybackSeekMode, Result, normalize_playback_volume,
 };
-#[cfg(test)]
-use super::{DEFAULT_PLAYBACK_VOLUME, SCHEDULER_POLL_INTERVAL};
 
 pub(super) struct FfmpegWorker {
     control: Arc<FfmpegControl>,
@@ -395,14 +395,6 @@ impl FfmpegControl {
 
     pub(super) fn volume(&self) -> f32 {
         self.volume.load(Ordering::Acquire) as f32 / PLAYBACK_VOLUME_SCALE as f32
-    }
-
-    #[cfg(test)]
-    pub(super) fn wait_while_paused(&self) -> bool {
-        while self.is_paused() && !self.should_stop() && !self.has_pending_seek() {
-            thread::sleep(SCHEDULER_POLL_INTERVAL);
-        }
-        self.should_stop()
     }
 
     pub(super) fn session_id(&self) -> PlaybackSessionId {

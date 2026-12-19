@@ -11,15 +11,26 @@ use super::{POSITION_QUERY_INTERVAL, max_optional_seconds, optional_buffered_val
 pub(super) struct PositionReporter {
     last_report: Option<Instant>,
     last_position: Option<f64>,
+    disabled: bool,
 }
 
 impl PositionReporter {
+    pub(super) fn disabled() -> Self {
+        Self {
+            disabled: true,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn report(
         &mut self,
         pts_nsecs: u64,
         session_id: PlaybackSessionId,
         event_tx: &Sender<BackendEvent>,
     ) {
+        if self.disabled {
+            return;
+        }
         if self
             .last_report
             .is_some_and(|last| last.elapsed() < POSITION_QUERY_INTERVAL)

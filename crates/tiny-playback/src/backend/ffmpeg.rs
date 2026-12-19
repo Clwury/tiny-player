@@ -48,9 +48,7 @@ use avio::{
 use avio::{HttpRingCache, reqwest_header_pairs};
 use bsf::PgsFrameMergeBitstreamFilter;
 #[cfg(test)]
-use clock::queued_video_target_reached;
-#[cfg(test)]
-use clock::{MappedTimestamp, WaitStatus, queued_video_coverage_duration};
+use clock::{MappedTimestamp, queued_video_coverage_duration, queued_video_target_reached};
 use clock::{
     PlaybackScheduler, QueuedVideoFrame, TimestampMapper, duration_nsecs,
     frame_best_effort_timestamp, frame_decode_error_flags, frame_is_corrupt, max_optional_seconds,
