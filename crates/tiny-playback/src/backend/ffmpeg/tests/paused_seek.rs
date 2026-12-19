@@ -56,17 +56,21 @@ fn open_video(
     backend
 }
 
+fn poll_fixture_events(backend: &mut FfmpegBackend) {
+    for event in backend.poll_events() {
+        match event.kind {
+            BackendEventKind::LoadFailed(error) | BackendEventKind::Fatal(error) => {
+                panic!("fixture playback failed: {error}");
+            }
+            _ => {}
+        }
+    }
+}
+
 fn wait_for_frame(backend: &mut FfmpegBackend, position_seconds: f64) -> DecodedFrame {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        for event in backend.poll_events() {
-            match event.kind {
-                BackendEventKind::LoadFailed(error) | BackendEventKind::Fatal(error) => {
-                    panic!("fixture playback failed: {error}");
-                }
-                _ => {}
-            }
-        }
+        poll_fixture_events(backend);
         if backend.loaded
             && backend.video_output_queue.snapshot().active_session_id == backend.current_session_id
             && let Some(frame) = backend.video_output_queue.take_frame()
@@ -146,25 +150,29 @@ fn read_video_range(
     timeout: Duration,
 ) -> (TcpStream, usize, Option<usize>) {
     let deadline = Instant::now() + timeout;
-    let stream = loop {
+    let mut request = loop {
+        let now = Instant::now();
+        assert!(now < deadline, "timed out waiting for video range");
         match listener.accept() {
-            Ok((stream, _)) => break stream,
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(deadline - now)).unwrap();
+                let mut reader = BufReader::new(stream);
+                // A superseded seek can close TCP before sending its request.
+                // Only skip an empty connection, under the original deadline.
+                if !reader.fill_buf().unwrap().is_empty() {
+                    break reader;
+                }
+            }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                assert!(
-                    Instant::now() < deadline,
-                    "timed out waiting for video range"
-                );
                 thread::sleep(Duration::from_millis(5));
             }
             Err(error) => panic!("accept failed: {error}"),
         }
     };
-    stream.set_nonblocking(false).unwrap();
-    stream.set_read_timeout(Some(timeout)).unwrap();
-    stream.set_write_timeout(Some(timeout)).unwrap();
     let mut offsets = None;
     let mut has_header = false;
-    for line in BufReader::new(&stream).lines() {
+    for line in (&mut request).lines() {
         let line = line.unwrap();
         if line.is_empty() {
             break;
@@ -177,7 +185,23 @@ fn read_video_range(
     }
     assert!(has_header, "all replacement requests must preserve headers");
     let (offset, end) = offsets.expect("playback requests a byte range");
+    let stream = request.into_inner();
+    stream.set_write_timeout(Some(timeout)).unwrap();
     (stream, offset, end)
+}
+
+#[test]
+fn cancelled_connection_before_http_request_does_not_consume_the_next_range() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(TcpStream::connect(addr).unwrap());
+    let mut request = TcpStream::connect(addr).unwrap();
+    request
+        .write_all(b"GET /video.y4m HTTP/1.1\r\nRange: bytes=10-20\r\nX-Seek-Test: fixture\r\n\r\n")
+        .unwrap();
+    let (_, start, end) = read_video_range(&listener, Duration::from_secs(3));
+    assert_eq!((start, end), (10, Some(20)));
 }
 
 fn send_range_headers(stream: &mut TcpStream, offset: usize, end: usize, len: usize) {
@@ -224,6 +248,72 @@ fn open_http_video(mode: PlaybackCacheMode) -> (FfmpegBackend, TcpListener, Vec<
     (backend, listener, video, start)
 }
 
+// Playback continues while this thread serves the HTTP body. Capture the
+// first frame of the new session before later frames can evict it.
+struct FirstSeekFrame {
+    session: PlaybackSessionId,
+    _wakeup: Arc<dyn Fn() + Send + Sync>,
+    frame: Receiver<DecodedFrame>,
+}
+
+impl FirstSeekFrame {
+    fn watch(backend: &FfmpegBackend) -> Self {
+        let session = backend.current_session_id;
+        let queue = backend.video_output_queue.clone();
+        let (tx, frame) = mpsc::sync_channel(1);
+        let captured = AtomicBool::new(false);
+        let wakeup: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            if !captured.load(Ordering::Relaxed)
+                && queue.presentation_identity().0 == session
+                && let Some(frame) = queue.take_next_frame()
+            {
+                captured.store(true, Ordering::Relaxed);
+                let _ = tx.try_send(frame);
+            }
+        });
+        backend
+            .video_output_queue
+            .set_presenter_wakeup(Arc::downgrade(&wakeup));
+        Self {
+            session,
+            _wakeup: wakeup,
+            frame,
+        }
+    }
+
+    #[track_caller]
+    fn wait(self, backend: &mut FfmpegBackend) -> DecodedFrame {
+        let frame = self.frame.recv_timeout(Duration::from_secs(3));
+        poll_fixture_events(backend);
+        assert_eq!(backend.current_session_id, self.session);
+        assert_eq!(
+            backend.video_output_queue.presentation_identity().0,
+            self.session
+        );
+        let frame = frame.expect("no frame delivered after the HTTP seek");
+        assert!(backend.loaded);
+        frame
+    }
+}
+
+#[test]
+fn http_seek_captures_the_first_session_frame_even_when_the_reader_falls_behind() {
+    let mut backend = FfmpegBackend::new().unwrap();
+    let queue = backend.video_output_queue.clone();
+    let previous = backend.current_session_id;
+    backend.current_session_id = previous.next();
+    let session = backend.current_session_id;
+    let first = FirstSeekFrame::watch(&backend);
+    assert!(queue.push(previous, test_queued_video_frame(4_500_000_000).frame));
+    queue.begin_session(session);
+    for index in 0..queue.snapshot().queue_capacity + 2 {
+        let pts = 2_000_000_000 + index as u64 * 100_000_000;
+        assert!(queue.push(session, test_queued_video_frame(pts).frame));
+    }
+    assert_eq!(queue.snapshot().dropped_frames, 1);
+    assert_eq!(first.wait(&mut backend).pts.unwrap().nsecs, 2_000_000_000);
+}
+
 fn seek_past_stalled_http_response(
     first_target: f64,
     mode: PlaybackCacheMode,
@@ -243,9 +333,10 @@ fn seek_past_stalled_http_response(
     assert!(first < start);
     // Keep the first response open without sending a single byte of its body.
     seek(&mut backend, 2.0);
+    let first_frame = FirstSeekFrame::watch(&backend);
     let (mut replacement, second) = accept_video_range(&listener, video.len());
     replacement.write_all(&video[second..]).unwrap();
-    assert_target_frame(&wait_for_frame(&mut backend, 2.0), 2.0);
+    assert_target_frame(&first_frame.wait(&mut backend), 2.0);
     drop(stalled);
     backend.stop().unwrap();
     (first, second)
@@ -274,7 +365,7 @@ fn recover_last_seek(send_headers: bool) {
     backend
         .seek_to_with_mode(2.0, PlaybackSeekMode::Fast)
         .unwrap();
-    let session = backend.current_session_id;
+    let first_frame = FirstSeekFrame::watch(&backend);
     let (mut last, offset, end) = read_video_range(&listener, Duration::from_secs(3));
     assert_eq!(end, Some(len - 1));
     let started = Instant::now();
@@ -305,8 +396,7 @@ fn recover_last_seek(send_headers: bool) {
     assert_eq!((start, end), (resume, Some(len - 1)));
     send_range_headers(&mut continuation, start, len, len);
     continuation.write_all(&video[start..]).unwrap();
-    assert_target_frame(&wait_for_frame(&mut backend, 2.0), 2.0);
-    assert_eq!(backend.current_session_id, session);
+    assert_target_frame(&first_frame.wait(&mut backend), 2.0);
     backend.stop().unwrap();
 }
 
