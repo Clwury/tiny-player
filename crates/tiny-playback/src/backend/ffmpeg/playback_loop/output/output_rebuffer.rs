@@ -1787,7 +1787,6 @@ mod tests {
         for frame in &mut frames {
             frame.frame.pixels = FramePixels::VideoToolbox {
                 frame: FfmpegFrameRef::new_ref(raw).unwrap(),
-                copyback: false,
                 color: Default::default(),
             };
         }

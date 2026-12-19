@@ -470,7 +470,7 @@ fn hardware_decode_can_be_found_by_search_and_saved_without_changing_cache_setti
     {
         assert!(
             cx.debug_bounds("hardware-decode-force-videotoolbox-copy")
-                .is_some()
+                .is_none()
         );
         click(cx, "hardware-decode-force-videotoolbox");
     }
@@ -504,7 +504,11 @@ fn hardware_decode_can_be_found_by_search_and_saved_without_changing_cache_setti
     click(cx, "hardware-decode-dropdown");
     cx.simulate_keystrokes("home enter");
     cx.run_until_parked();
-    config.hardware_decode = HardwareDecodeMode::AutoWithCopyback;
+    config.hardware_decode = if cfg!(target_os = "macos") {
+        HardwareDecodeMode::Auto
+    } else {
+        HardwareDecodeMode::AutoWithCopyback
+    };
     assert_eq!(
         root.read_with(cx, |root, _| root.saved.clone()),
         Some(config)
@@ -521,6 +525,31 @@ fn hardware_decode_can_be_found_by_search_and_saved_without_changing_cache_setti
     );
 }
 
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn development_and_user_settings_share_one_macos_auto_policy(cx: &mut TestAppContext) {
+    let (root, cx) = settings_window(cx);
+    click(cx, "settings-category-播放");
+    click(cx, "hardware-decode-dropdown");
+    for selector in [
+        "hardware-decode-auto",
+        "hardware-decode-off",
+        "hardware-decode-force-videotoolbox",
+    ] {
+        assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+    }
+    for selector in [
+        "hardware-decode-user-auto",
+        "hardware-decode-development",
+        "hardware-decode-force-videotoolbox-copy",
+    ] {
+        assert!(cx.debug_bounds(selector).is_none(), "{selector}");
+    }
+    click(cx, "hardware-decode-auto");
+    assert_eq!(root.read_with(cx, |root, _| root.change_count), 0);
+}
+
+#[cfg(not(target_os = "macos"))]
 #[gpui::test]
 fn development_auto_replaces_user_auto_only_when_explicitly_selected(cx: &mut TestAppContext) {
     let config = PlaybackCacheConfig::default();

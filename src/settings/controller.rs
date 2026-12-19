@@ -165,12 +165,10 @@ impl SettingsController {
                 }
             }
             SettingsIntent::HardwareDecode(mode) => {
-                if self.mode == SettingsMode::User
+                if (self.mode == SettingsMode::User || cfg!(target_os = "macos"))
                     && matches!(
                         mode,
-                        HardwareDecodeMode::ForceVaapi
-                            | HardwareDecodeMode::ForceVideoToolboxCopy
-                            | HardwareDecodeMode::AutoWithCopyback
+                        HardwareDecodeMode::ForceVaapi | HardwareDecodeMode::AutoWithCopyback
                     )
                 {
                     return SettingsChange::default();

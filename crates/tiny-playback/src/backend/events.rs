@@ -228,6 +228,10 @@ impl PlaybackCacheConfig {
     }
 
     pub fn normalized(mut self) -> Self {
+        #[cfg(target_os = "macos")]
+        if self.hardware_decode == HardwareDecodeMode::AutoWithCopyback {
+            self.hardware_decode = HardwareDecodeMode::Auto;
+        }
         self.subtitle_scale = if self.subtitle_scale.is_finite() {
             self.subtitle_scale.clamp(0.5, 3.0)
         } else {

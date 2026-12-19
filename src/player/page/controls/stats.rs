@@ -302,8 +302,6 @@ pub(super) fn playback_video_detail_section(
         let name = match backend {
             #[cfg(target_os = "macos")]
             HardwareDecodeBackend::VideoToolbox => "videotoolbox",
-            #[cfg(target_os = "macos")]
-            HardwareDecodeBackend::VideoToolboxCopy => "videotoolbox-copy",
             HardwareDecodeBackend::Vulkan => "vulkan",
             HardwareDecodeBackend::Vaapi => "vaapi-copy",
             HardwareDecodeBackend::VaapiVulkan => "vaapi-vulkan",

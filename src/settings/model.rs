@@ -39,8 +39,8 @@ impl SettingsMode {
 
     pub(crate) fn auto_hardware_decode(self) -> HardwareDecodeMode {
         match self {
-            Self::Development => HardwareDecodeMode::AutoWithCopyback,
-            Self::User => HardwareDecodeMode::Auto,
+            Self::Development if !cfg!(target_os = "macos") => HardwareDecodeMode::AutoWithCopyback,
+            _ => HardwareDecodeMode::Auto,
         }
     }
 }

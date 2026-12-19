@@ -34,8 +34,6 @@ use crate::{
 pub(super) struct VideoFrameConvertContext {
     size: Option<RenderSize>,
     #[cfg(target_os = "macos")]
-    copyback: bool,
-    #[cfg(target_os = "macos")]
     profile5: bool,
     #[cfg(not(target_os = "macos"))]
     vulkan_device: Option<Arc<VulkanDecodeDevice>>,
@@ -50,9 +48,6 @@ impl VideoFrameConvertContext {
             size: decoder.size().ok(),
             #[cfg(target_os = "macos")]
             profile5: decoder.profile5,
-            #[cfg(target_os = "macos")]
-            copyback: decoder.hardware_decode_backend()
-                == Some(crate::HardwareDecodeBackend::VideoToolboxCopy),
             #[cfg(not(target_os = "macos"))]
             vulkan_device: decoder.vulkan_device(),
             mapped_surface_counter: decoder.mapped_surface_counter(),
@@ -71,8 +66,6 @@ impl VideoFrameConvertContext {
     pub(super) fn new_for_test(size: RenderSize) -> Self {
         Self {
             size: Some(size),
-            #[cfg(target_os = "macos")]
-            copyback: false,
             #[cfg(target_os = "macos")]
             profile5: false,
             #[cfg(not(target_os = "macos"))]
@@ -175,11 +168,7 @@ impl VideoFrameConverter {
                     pts: None,
                     key_frame,
                     pixels: if vt {
-                        FramePixels::VideoToolbox {
-                            frame,
-                            color,
-                            copyback: context.copyback,
-                        }
+                        FramePixels::VideoToolbox { frame, color }
                     } else {
                         FramePixels::SoftwareHdr { frame, color }
                     },
@@ -579,7 +568,7 @@ pub(crate) fn sdr_matrix(source: &ffi::AVFrame) -> c_int {
     }
 }
 
-/// Explicit copyback and the default headless destination only.
+/// Download only for CPU consumers or when Metal cannot sample an HDR surface.
 #[cfg(target_os = "macos")]
 #[derive(Default)]
 pub(crate) struct VideoToolboxDownload {
@@ -589,12 +578,11 @@ pub(crate) struct VideoToolboxDownload {
 
 #[cfg(target_os = "macos")]
 impl VideoToolboxDownload {
-    pub(crate) fn bgra(
-        &mut self,
+    pub(crate) fn download(
         frame: &FfmpegFrameRef,
+        full_range: Option<bool>,
         copyback_bytes: &mut Option<u64>,
-        color: &tiny_video_color::VideoColor,
-    ) -> Result<crate::BgraImage, String> {
+    ) -> Result<FfmpegFrameRef, String> {
         let (mut cpu, format) =
             super::hw::transfer::download(frame.as_ptr(), "VideoToolbox", |dst, src| unsafe {
                 ffi::av_hwframe_transfer_data(dst, src, 0)
@@ -605,6 +593,26 @@ impl VideoToolboxDownload {
         let bytes =
             unsafe { ffi::av_image_get_buffer_size(format, (*ptr).width, (*ptr).height, 1) };
         *copyback_bytes = Some(bytes.max(0) as u64);
+        // Use the actual CoreVideo range just as direct Metal sampling does.
+        // Only the downloaded header is ours to change.
+        if let Some(full) = full_range {
+            unsafe {
+                (*ptr).color_range = if full {
+                    ffi::AVColorRange::AVCOL_RANGE_JPEG
+                } else {
+                    ffi::AVColorRange::AVCOL_RANGE_MPEG
+                };
+            }
+        }
+        FfmpegFrameRef::new_ref(ptr).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn bgra(
+        &mut self,
+        cpu: &FfmpegFrameRef,
+        color: &tiny_video_color::VideoColor,
+    ) -> Result<crate::BgraImage, String> {
+        let ptr = cpu.as_mut_ptr();
         if color.hdr() {
             return hdr_bgra(unsafe { &*ptr }, color);
         }
@@ -618,8 +626,7 @@ impl VideoToolboxDownload {
     }
 }
 
-/// The headless contract and explicit VT copyback both request SDR BGRA.
-/// Window playback samples the hardware buffer or a software P010 upload.
+/// Only CPU image consumers need HDR tone mapping to SDR BGRA.
 #[cfg(target_os = "macos")]
 pub(crate) fn hdr_bgra(
     frame: &ffi::AVFrame,

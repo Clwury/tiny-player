@@ -115,7 +115,7 @@ OSStatus tiny_transfer_image(TinyTransfer **state, CVPixelBufferRef source, int 
     }
 }
 
-// Software HDR fallback. Only this path writes through a CPU mapping. Preserve
+// Upload software or downloaded HDR planes for Metal sampling. Preserve
 // the input matrix and range, interleave the planes and left-align 10-bit codes.
 OSStatus tiny_upload_hdr(TinyTransfer **state, const AVFrame *source,
                          CVPixelBufferRef *output) {

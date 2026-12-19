@@ -296,7 +296,9 @@ fn compare_hevc_bars(
         player.presenter.snapshot().output.last_output,
         Some("CoreVideo 420f")
     );
-    player.load(&clip, HardwareDecodeMode::ForceVideoToolboxCopy)?;
+    // A CPU destination still needs a download from the same decoder.
+    player.destination = VideoDestination::default();
+    player.load(&clip, HardwareDecodeMode::ForceVideoToolbox)?;
     let PresentedFrame::Bgra(copy) = player.frame(320, 180)? else {
         bail!("missing copyback")
     };

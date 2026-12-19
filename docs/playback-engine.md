@@ -83,9 +83,9 @@ cargo run -p tiny-playback --locked --example headless -- /path/to/video.avi
 | Windows | Vulkan → 软件解码 |
 | macOS | VideoToolbox → 软件解码 |
 
-[macOS Metal 播放](gpui-video-macos.md)支持 `TINY_HWDEC=videotoolbox` 和 `videotoolbox-copy`。开发 Auto 在软件解码前增加 VideoToolbox 回传。软件解码的 SDR 视频由 swscale 输出 BGRA，HDR 视频在窗口上传 P010，headless 输出经色调映射的 BGRA。下文的 Vulkan 与 VA-API 说明适用于 Linux 或 Windows。
+[macOS Metal 播放](gpui-video-macos.md)在用户设置和开发设置中使用相同的解码策略。`TINY_HWDEC` 可设为 `auto`、`videotoolbox` 或 `off`。窗口优先直采 VideoToolbox 表面，无法直采的 HDR 帧按需下载后复用软解的 P010 上传路径。两者都由 Metal 执行 HDR 处理。无窗口的 BGRA 输出仍在 CPU 上映射到 SDR。下文的 Vulkan 与 VA-API 说明适用于 Linux 或 Windows。
 
-开发设置的“自动”使用 `AutoWithCopyback`（配置值 `auto_with_copyback`），在 Linux
+Linux 开发设置的“自动”使用 `AutoWithCopyback`（配置值 `auto_with_copyback`），在
 软件解码候选之前保留 VA-API 回传内存。普通 Auto 不尝试回传内存。两种策略均随偏好保存，
 打开另一种设置窗口不会切换策略，恢复和 seek 保持原候选列表与策略。
 

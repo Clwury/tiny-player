@@ -13,6 +13,7 @@ use tiny_video_color::VideoColor;
 
 use super::*;
 use crate::backend::{VideoToolboxDownload, hdr_bgra, sdr_matrix};
+use crate::render_host::FfmpegFrameRef;
 
 unsafe extern "C" {
     fn tiny_has_surface(buffer: *mut CVPixelBuffer) -> bool;
@@ -135,33 +136,16 @@ impl Renderer {
             FramePixels::SoftwareHdr { frame, color } => {
                 let mut input = RenderInput::from("Software");
                 input.signal = color.label();
-                if request.destination.core_video {
-                    let mut buffer = ptr::null_mut();
-                    // SAFETY: FFmpeg retains all CPU planes until the upload finishes.
-                    let result =
-                        unsafe { tiny_upload_hdr(&mut self.transfer, frame.as_ptr(), &mut buffer) };
-                    if let Some(ptr) = NonNull::new(buffer).filter(|_| result == 0) {
-                        return (
-                            input,
-                            Ok(PresentedFrame::CoreVideo(CoreVideoFrame {
-                                buffer: unsafe { CFRetained::from_raw(ptr) },
-                                color,
-                                origin: SurfaceOrigin::Upload,
-                            })),
-                        );
-                    }
-                    input.transfer_error = Some(result);
-                }
-                let result = hdr_bgra(unsafe { &*frame.as_ptr() }, &color)
-                    .map(PresentedFrame::Bgra)
-                    .map_err(anyhow::Error::msg);
+                let result = if request.destination.core_video {
+                    self.upload_hdr(&frame, color, &mut input)
+                } else {
+                    hdr_bgra(unsafe { &*frame.as_ptr() }, &color)
+                        .map(PresentedFrame::Bgra)
+                        .map_err(anyhow::Error::msg)
+                };
                 (input, result)
             }
-            FramePixels::VideoToolbox {
-                frame,
-                copyback,
-                color,
-            } => {
+            FramePixels::VideoToolbox { frame, color } => {
                 // FFmpeg owns data[3] for the lifetime of this hardware AVFrame.
                 let source = unsafe { &*frame.as_ptr() };
                 let Some(buffer) = NonNull::new(source.data[3].cast::<CVPixelBuffer>()) else {
@@ -170,49 +154,67 @@ impl Renderer {
                         Err(anyhow!("VideoToolbox 帧缺少 CVPixelBuffer")),
                     );
                 };
-                let format = CVPixelBufferGetPixelFormatType(unsafe { buffer.as_ref() });
-                let mut input = RenderInput::from(match &format.to_be_bytes() {
-                    b"420v" => "VT 420v",
-                    b"420f" => "VT 420f",
-                    b"x420" => "VT x420",
-                    b"xf20" => "VT xf20",
-                    _ => "VideoToolbox",
-                });
+                let b = unsafe { buffer.as_ref() };
+                let (name, full_range) = match &CVPixelBufferGetPixelFormatType(b).to_be_bytes() {
+                    b"420v" => ("VT 420v", Some(false)),
+                    b"420f" => ("VT 420f", Some(true)),
+                    b"x420" => ("VT x420", Some(false)),
+                    b"xf20" => ("VT xf20", Some(true)),
+                    _ => ("VideoToolbox", None),
+                };
+                let mut input = RenderInput::from(name);
                 input.signal = color.label();
-                let result = if request.destination.core_video && !copyback {
+                if request.destination.core_video {
                     #[cfg(test)]
                     if request.destination.fail_transfer {
                         return (input, Err(anyhow!("VideoToolbox 转换 420f 失败 (test)")));
                     }
-                    let b = unsafe { buffer.as_ref() };
-                    if (color.hdr() || !request.destination.transfer_sdr)
-                        && matches!(&format.to_be_bytes(), b"420v" | b"420f" | b"x420" | b"xf20")
-                        && CVPixelBufferGetPlaneCount(b) == 2
-                        && CVPixelBufferGetWidth(b) >= size.width as usize
-                        && CVPixelBufferGetHeight(b) >= size.height as usize
-                        && unsafe { tiny_has_surface(buffer.as_ptr()) }
+                    if CVPixelBufferGetWidth(b) < size.width as usize
+                        || CVPixelBufferGetHeight(b) < size.height as usize
                     {
+                        return (input, Err(anyhow!("VideoToolbox 像素缓冲小于视频帧")));
+                    }
+                    let native = (color.hdr() || !request.destination.transfer_sdr)
+                        && full_range.is_some()
+                        && CVPixelBufferGetPlaneCount(b) == 2
+                        && unsafe { tiny_has_surface(buffer.as_ptr()) };
+                    #[cfg(test)]
+                    let native = native && !request.destination.missing_iosurface;
+                    if native {
                         // Retain the decoder's own CVPixelBuffer independently of
                         // AVFrame. CoreVideo cannot recycle it before GPU completion.
-                        Ok(PresentedFrame::CoreVideo(CoreVideoFrame {
-                            buffer: unsafe { CFRetained::retain(buffer) },
-                            color,
-                            origin: SurfaceOrigin::Decoder,
-                        }))
-                    } else if color.hdr() {
-                        Err(anyhow!(
-                            "VideoToolbox HDR 帧无法导入 Metal，格式 {format:#x}"
-                        ))
-                    } else {
-                        self.surface(buffer, sdr_matrix(source), request.output_size, &mut input)
-                            .map(PresentedFrame::CoreVideo)
+                        return (
+                            input,
+                            Ok(PresentedFrame::CoreVideo(CoreVideoFrame {
+                                buffer: unsafe { CFRetained::retain(buffer) },
+                                color,
+                                origin: SurfaceOrigin::Decoder,
+                            })),
+                        );
                     }
-                } else {
-                    self.download
-                        .bgra(&frame, &mut input.copyback_bytes, &color)
-                        .map(PresentedFrame::Bgra)
+                    if !color.hdr() {
+                        let result = self
+                            .surface(buffer, sdr_matrix(source), request.output_size, &mut input)
+                            .map(PresentedFrame::CoreVideo);
+                        return (input, result);
+                    }
+                }
+
+                // A non-importable HDR buffer still uses the window's Metal
+                // color pipeline. Only a CPU destination requests SDR BGRA.
+                let result =
+                    VideoToolboxDownload::download(&frame, full_range, &mut input.copyback_bytes)
                         .map_err(anyhow::Error::msg)
-                };
+                        .and_then(|cpu| {
+                            if request.destination.core_video {
+                                self.upload_hdr(&cpu, color, &mut input)
+                            } else {
+                                self.download
+                                    .bgra(&cpu, &color)
+                                    .map(PresentedFrame::Bgra)
+                                    .map_err(anyhow::Error::msg)
+                            }
+                        });
                 (input, result)
             }
             _ => (
@@ -220,6 +222,29 @@ impl Renderer {
                 Err(anyhow!("macOS 视频渲染器收到不支持的帧类型")),
             ),
         }
+    }
+
+    fn upload_hdr(
+        &mut self,
+        frame: &FfmpegFrameRef,
+        color: Arc<VideoColor>,
+        input: &mut RenderInput,
+    ) -> Result<PresentedFrame> {
+        let mut buffer = ptr::null_mut();
+        // SAFETY: The frame retains its CPU planes until the synchronous upload
+        // finishes. On success the bridge returns one owned pool reference.
+        let status = unsafe { tiny_upload_hdr(&mut self.transfer, frame.as_ptr(), &mut buffer) };
+        let ptr = NonNull::new(buffer)
+            .filter(|_| status == 0)
+            .ok_or_else(|| {
+                input.transfer_error = Some(status);
+                anyhow!("HDR 视频帧上传 P010 失败，OSStatus={status}")
+            })?;
+        Ok(PresentedFrame::CoreVideo(CoreVideoFrame {
+            buffer: unsafe { CFRetained::from_raw(ptr) },
+            color,
+            origin: SurfaceOrigin::Upload,
+        }))
     }
 
     fn surface(

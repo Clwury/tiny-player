@@ -75,7 +75,7 @@ impl AutoDecodePlan {
         {
             Self {
                 requested_mode,
-                remaining: macos_candidates(requested_mode),
+                remaining: macos_candidates(),
                 videotoolbox: VideoHwDecodeContext::create_videotoolbox_device(),
             }
         }
@@ -108,7 +108,7 @@ impl AutoDecodePlan {
         Self {
             requested_mode,
             #[cfg(target_os = "macos")]
-            remaining: macos_candidates(requested_mode),
+            remaining: macos_candidates(),
             #[cfg(target_os = "macos")]
             videotoolbox: Err("test VideoToolbox device unavailable".into()),
             #[cfg(not(target_os = "macos"))]
@@ -140,14 +140,9 @@ impl AutoDecodePlan {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_candidates(mode: HardwareDecodeMode) -> VecDeque<HardwareDecodeMode> {
-    use HardwareDecodeMode::{ForceVideoToolbox, ForceVideoToolboxCopy, Off};
-    let mut paths = VecDeque::from([ForceVideoToolbox]);
-    if mode == HardwareDecodeMode::AutoWithCopyback {
-        paths.push_back(ForceVideoToolboxCopy);
-    }
-    paths.push_back(Off);
-    paths
+fn macos_candidates() -> VecDeque<HardwareDecodeMode> {
+    use HardwareDecodeMode::{ForceVideoToolbox, Off};
+    VecDeque::from([ForceVideoToolbox, Off])
 }
 
 #[cfg(any(test, not(target_os = "macos")))]
@@ -279,9 +274,6 @@ mod tests {
             let mut plan = AutoDecodePlan::detect(mode);
             assert_eq!(plan.next(), Some(ForceVideoToolbox));
             let mut recovered = plan.clone();
-            if mode == AutoWithCopyback {
-                assert_eq!(recovered.next(), Some(ForceVideoToolboxCopy));
-            }
             assert_eq!(recovered.next(), Some(Off));
             assert!(!recovered.has_next());
         }

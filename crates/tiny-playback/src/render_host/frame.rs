@@ -40,7 +40,6 @@ pub enum FramePixels {
     #[cfg(target_os = "macos")]
     VideoToolbox {
         frame: super::FfmpegFrameRef,
-        copyback: bool,
         color: std::sync::Arc<tiny_video_color::VideoColor>,
     },
     #[cfg(target_os = "macos")]

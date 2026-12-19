@@ -19,11 +19,14 @@ use tiny_playback::HardwareDecodeMode;
 
 pub(crate) const BYTES_PER_GIB: u64 = 1024 * 1024 * 1024;
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) const USER_HARDWARE_DECODE_DESCRIPTION: &str =
     "自动按平台和显卡选择 GPU 硬解，失败后回退软件解码；强制模式失败时报错。";
 #[cfg(target_os = "macos")]
-pub(crate) const DEVELOPMENT_HARDWARE_DECODE_DESCRIPTION: &str =
-    "自动依次尝试 VideoToolbox、回传内存和软件解码。强制模式失败时报错。";
+pub(crate) const USER_HARDWARE_DECODE_DESCRIPTION: &str =
+    "自动优先使用 VideoToolbox，失败后回退软件解码。强制模式失败时报错。";
+#[cfg(target_os = "macos")]
+pub(crate) const DEVELOPMENT_HARDWARE_DECODE_DESCRIPTION: &str = USER_HARDWARE_DECODE_DESCRIPTION;
 #[cfg(not(target_os = "macos"))]
 pub(crate) const DEVELOPMENT_HARDWARE_DECODE_DESCRIPTION: &str =
     "自动按平台和显卡选择硬解，Linux 下保留 VA-API 回传内存回退；强制模式失败时报错。";
@@ -234,14 +237,6 @@ pub(crate) fn hardware_decode_selector(
                 HardwareDecodeMode::ForceVaapi,
             ),
         );
-    }
-    #[cfg(target_os = "macos")]
-    if mode == SettingsMode::Development {
-        options.push((
-            "hardware-decode-force-videotoolbox-copy",
-            "强制 VideoToolbox（回传内存）",
-            HardwareDecodeMode::ForceVideoToolboxCopy,
-        ));
     }
     // Keep preferences from the other settings window visible without changing
     // their policy until the user explicitly selects this window's Auto option.

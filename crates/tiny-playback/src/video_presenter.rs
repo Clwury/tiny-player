@@ -151,6 +151,8 @@ pub struct VideoDestination {
     transfer_sdr: bool,
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fail_transfer: bool,
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) missing_iosurface: bool,
     #[cfg(target_os = "linux")]
     output: Option<Arc<dyn crate::DmaBufOutput>>,
     #[cfg(target_os = "linux")]
@@ -206,9 +208,7 @@ impl VideoDestination {
     pub fn core_video() -> Self {
         Self {
             core_video: true,
-            transfer_sdr: false,
-            #[cfg(test)]
-            fail_transfer: false,
+            ..Self::default()
         }
     }
 }

@@ -87,9 +87,7 @@ impl Decoder {
         let backend = match candidate {
             HardwareDecodeMode::ForceVaapi => "VA-API",
             HardwareDecodeMode::ForceVaapiVulkan => "VA-API/Vulkan",
-            HardwareDecodeMode::ForceVideoToolbox | HardwareDecodeMode::ForceVideoToolboxCopy => {
-                "VideoToolbox"
-            }
+            HardwareDecodeMode::ForceVideoToolbox => "VideoToolbox",
             _ => "Vulkan",
         };
         let decoder = if candidate.uses_vaapi() {
@@ -103,10 +101,7 @@ impl Decoder {
             None
         } else {
             #[cfg(target_os = "macos")]
-            let hardware = VideoHwDecodeContext::try_create_videotoolbox(
-                candidate == HardwareDecodeMode::ForceVideoToolboxCopy,
-                plan,
-            );
+            let hardware = VideoHwDecodeContext::try_create_videotoolbox(plan);
             #[cfg(not(target_os = "macos"))]
             let hardware = if let Some(plan) = plan {
                 VideoHwDecodeContext::try_create_for_auto(decoder, candidate, plan)

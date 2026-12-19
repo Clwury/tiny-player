@@ -857,11 +857,6 @@ fn auto_hevc_recovery_reopens_the_actual_backend_without_advancing_candidates() 
             HardwareDecodeBackend::VideoToolbox,
             HardwareDecodeMode::ForceVideoToolbox,
         ),
-        #[cfg(target_os = "macos")]
-        (
-            HardwareDecodeBackend::VideoToolboxCopy,
-            HardwareDecodeMode::ForceVideoToolboxCopy,
-        ),
     ] {
         for mode in [
             HardwareDecodeMode::Auto,

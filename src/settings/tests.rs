@@ -220,7 +220,11 @@ fn auto_selection_persists_the_settings_modes_copyback_policy() {
         (SettingsMode::User, HardwareDecodeMode::Auto),
         (
             SettingsMode::Development,
-            HardwareDecodeMode::AutoWithCopyback,
+            if cfg!(target_os = "macos") {
+                HardwareDecodeMode::Auto
+            } else {
+                HardwareDecodeMode::AutoWithCopyback
+            },
         ),
     ] {
         let mut controller = controller(mode);
@@ -251,6 +255,9 @@ fn auto_selection_persists_the_settings_modes_copyback_policy() {
 fn user_settings_preserve_development_values_until_an_allowed_decoder_is_selected() {
     for hardware_decode in [
         HardwareDecodeMode::ForceVaapi,
+        #[cfg(target_os = "macos")]
+        HardwareDecodeMode::ForceVulkan,
+        #[cfg(not(target_os = "macos"))]
         HardwareDecodeMode::AutoWithCopyback,
     ] {
         let mut snapshot = controller(SettingsMode::Development).snapshot();

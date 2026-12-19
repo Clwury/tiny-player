@@ -81,6 +81,77 @@ fn sdr_scaler_tracks_range_format_and_resolution_changes() {
 
 #[test]
 #[ignore = "requires access to VideoToolbox and IOSurface"]
+fn hdr_delivery_uses_metal_even_when_the_decoder_surface_cannot_be_imported() {
+    let mut missing = VideoDestination::core_video();
+    missing.missing_iosurface = true;
+    for (destination, output, download) in [
+        (VideoDestination::core_video(), "Metal native", false),
+        (missing, "Metal P010 upload", true),
+        (VideoDestination::default(), "CPU BGRA", true),
+    ] {
+        let mut backend = FfmpegBackend::new().unwrap();
+        let mut presenter = VideoPresenter::new(backend.video_output()).unwrap();
+        backend
+            .load(BackendLoadRequest {
+                url: concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/src/backend/ffmpeg/codec/tests/data/vaapi_hevc10.mkv"
+                )
+                .into(),
+                http_headers: Vec::new(),
+                content_length: None,
+                start_position_seconds: 0.,
+                selected_tracks: Default::default(),
+                cache_config: PlaybackCacheConfig {
+                    hardware_decode: HardwareDecodeMode::ForceVideoToolbox,
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let size = RenderSize {
+            width: 320,
+            height: 180,
+        };
+        let frame = loop {
+            for event in backend.poll_events() {
+                if let BackendEventKind::Fatal(error) | BackendEventKind::LoadFailed(error) =
+                    event.kind
+                {
+                    panic!("{output}: {error}");
+                }
+            }
+            if let Some(frame) = presenter.render_frame(size, destination.clone()).unwrap() {
+                break frame;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {output}");
+            thread::sleep(Duration::from_millis(5));
+        };
+        let stats = presenter.snapshot().output;
+        assert_eq!(stats.last_output, Some(output));
+        assert_eq!(stats.last_signal, Some("HDR10 / PQ"));
+        assert_eq!(stats.copyback_frames > 0, download);
+        assert_eq!(stats.copyback_bytes, stats.copyback_frames * 320 * 180 * 3);
+        match frame {
+            PresentedFrame::CoreVideo(surface) => {
+                assert_eq!(surface.is_native(), !download);
+                let (buffer, color) = surface.into_parts();
+                assert_eq!(color.label(), "HDR10 / PQ");
+                assert_eq!(color.visible, [320, 180]);
+                assert_eq!(
+                    &objc2_core_video::CVPixelBufferGetPixelFormatType(&buffer).to_be_bytes(),
+                    b"x420"
+                );
+                assert_eq!(stats.bgra_frames, 0);
+            }
+            PresentedFrame::Bgra(image) => assert_eq!(image.size(), size),
+        }
+        backend.stop().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires access to VideoToolbox and IOSurface"]
 fn videotoolbox_render_failure_consumes_only_the_active_candidate() {
     for mode in [
         HardwareDecodeMode::Auto,
@@ -149,14 +220,8 @@ fn videotoolbox_render_failure_consumes_only_the_active_candidate() {
                 PresentedFrame::Bgra(_)
             ));
             let stats = presenter.snapshot().output;
-            assert_eq!(
-                stats.copyback_frames > 0,
-                mode == HardwareDecodeMode::AutoWithCopyback
-            );
-            assert_eq!(
-                stats.last_input.unwrap().starts_with("VT "),
-                mode == HardwareDecodeMode::AutoWithCopyback
-            );
+            assert_eq!(stats.copyback_frames, 0);
+            assert_eq!(stats.last_input, Some("Software"));
         } else {
             assert!(result.unwrap_err().to_string().contains("转换 420f 失败"));
             assert_eq!(backend.video_output_queue.presentation_identity(), identity);

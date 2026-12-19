@@ -24,12 +24,11 @@ cargo run --locked --bin tiny-player
 | `auto` 或默认设置 | 优先 VideoToolbox，设备、协商或呈现线程报错后尝试软件解码 |
 | `off` | 软解 SDR 经 swscale 输出 BGRA。软解 HDR 写入池化 P010 缓冲，再由 Metal 转换 |
 | `videotoolbox` | 强制 VideoToolbox，优先从解码器的 IOSurface 直接创建 Metal 纹理 |
-| `auto-copy` | 在 Auto 的两个候选之间加入显式 VideoToolbox 回传 |
-| `videotoolbox-copy` | 强制 VideoToolbox，下载 NV12/P010，在 CPU 上转出 SDR BGRA |
 
-自动模式按本次播放的候选列表恢复，跳转保留已消耗的候选。强制模式失败时直接报错。设置见[硬件解码](settings.md#硬件解码)。
+用户设置和开发设置使用相同的三个选项。自动模式下，VideoToolbox 失败后切换到软件解码，跳转时沿用已选的解码器。强制模式失败时直接报错。设置见[硬件解码](settings.md#硬件解码)。
 
 - [呈现线程](../crates/tiny-playback/src/video_presenter/macos.rs)保留解码器的双平面 `420v`、`420f`、`x420` 或 `xf20`。原生路径跳过 VTPixelTransferSession，窗口缩放不生成另一张全帧视频表面。SDR 不满足条件时可转为 BT.601 全幅 `420f`。用 `TINY_METAL_NATIVE=0` 可对照该兼容路径，HDR 仍走高位深路径。
+- 如果 HDR 帧在提交前发现缺少 IOSurface 等直接采样条件，呈现线程按原位深下载 YUV 帧，复用软解的 P010 上传路径，保留逐帧色彩和 Dolby Vision 元数据。窗口的色调映射始终由 Metal 执行。上传失败会报告渲染错误，避免在 CPU 上逐像素转换整帧 HDR。
 - [GPUI Apple 渲染器](../vendor/gpui_platform_apple/src/metal_renderer.rs)按实际平面尺寸创建 R8/RG8 或 R16/RG16 纹理。Metal 命令完成回调持有像素缓冲和两张 CVMetalTexture，防止解码器过早复用。解码、准备与调度仍按 8 帧的输入表面预算控制送包。字幕和控件独立绘制。
 - 应用窗口选择 `VideoDestination::core_video()`。默认的 headless 目的地约定输出 BGRA，硬解时需要回传，HDR 会映射到 SDR。播放信息里的 **Video Path** 显示本次输入与输出，**Video Signal** 给出信号和累计原生帧数，**VT Copyback** 统计显式下载的帧数与 YUV 字节数。
 
@@ -61,15 +60,16 @@ TINY_SMOKE_HDR=1 TINY_HWDEC=videotoolbox cargo run --locked --example local_maco
 
 硬件测试需要 VideoToolbox、IOSurface、Metal、CoreAudio 和带 libx264、libx265 的 `ffmpeg` 命令行工具。窗口示例通过本机 HTTP Range 服务提供 HEVC、AAC、FLAC、SRT 与 PGS，核对信号和两帧不同的彩色画面后自动退出，无需 Emby 账号。只在测试中回读 Metal 图像进行像素检查。
 
-在 M1、macOS 27.3、Rust 1.100.1 和发布用 FFmpeg 9.1 上运行了[集成测试](../tests/macos_video.rs)，包括切源、暂停跳转、倍速、音轨和字幕切换。[引擎硬解用例](../crates/tiny-playback/src/backend/ffmpeg/tests/videotoolbox.rs)还覆盖转换失败、自动回退及强制模式报错。
+在 M1、macOS 27.3、Rust 1.100.1 和发布用 FFmpeg 9.1 上运行了[集成测试](../tests/macos_video.rs)，包括切源、暂停跳转、倍速、音轨和字幕切换。[引擎硬解用例](../crates/tiny-playback/src/backend/ffmpeg/tests/videotoolbox.rs)还覆盖原生直采、模拟缺少 IOSurface 时的 P010 上传、无窗口 BGRA 输出、自动回退及强制模式报错。
 
 | 本机样片或测试 | 实测结果 |
 | --- | --- |
 | HEVC BT.709 限幅、BT.601 全幅及 10 位 BT.709 限幅 | Metal 和软件参考在 7 个色条内部各通道相差不超过 8/255 |
 | HEVC Main 10 PQ、HLG 和带逐帧 RPU 的 Profile 5 | 软解上传与硬解直采的 SDR 输出均与 CPU 参考相差小于 0.025。模拟 4 倍 EDR 余量后高光分量分别约为 1.824、1.714、1.824，暗部不变。另用非恒等三阶 MMR 对照 CPU 与 GPU |
+| HEVC Main 10，3840 × 2160，24 fps，8 秒，PQ、HLG 和 Profile 5 各一段 | 在 GPUI 播放窗口分别测试自动模式、模拟缺少 IOSurface 和软件解码。9 组各绘制 192 张新画面，输出队列均未丢帧。自动模式均为原生直采。模拟缺少 IOSurface 时逐帧下载并上传 P010，呈现线程耗时中位数分别为 4.84、5.04 和 4.68 ms |
 | H.264 3840 × 2160，60 fps，2 秒单色画面和静音 AAC，离屏输出 1920 × 1080 | 两条路径均有 120 个 Metal 命令缓冲完成，回传均为 0 字节。单次独立运行中，原生路径的呈现线程均值 0.026 ms，GPU 均值 1.723 ms。像素传输路径分别为 5.828 ms、1.973 ms |
 
-这些数据只覆盖短片和离屏渲染。呈现线程耗时不含 GPU 执行和屏幕合成，实际屏幕刷新率及 EDR 峰值仍需在目标显示器上测量。真实 Emby 服务、长时间播放和 Intel Mac 尚未实测。VideoToolbox 日志能确认系统解码接口，具体硬件单元使用情况需单独分析。GPUI 提交后产生的异步 GPU 错误无法同步反馈给解码器。
+这些数据来自合成短片。窗口测试统计播放页面绘制的新画面，呈现线程耗时不含 GPU 执行和屏幕合成。实际屏幕刷新率及 EDR 峰值仍需在目标显示器上测量。真实 Emby 服务、长时间播放和 Intel Mac 尚未实测。VideoToolbox 日志能确认系统解码接口，具体硬件单元使用情况需单独分析。GPUI 提交后产生的异步 GPU 错误无法同步反馈给解码器。
 
 ---
 
@@ -139,7 +139,7 @@ Emby 直链 → 现有 AVIO / demux 缓存 → FFmpeg 解码
 
 ### 1. 解码候选和错误恢复
 
-* 在 [hardware_decode.rs](../crates/tiny-playback/src/hardware_decode.rs) 增加 `VideoToolbox` 后端和 `ForceVideoToolbox` 模式，建议对应 `TINY_HWDEC=videotoolbox`。macOS 普通 Auto 顺序为 VideoToolbox → 软件。开发模式 `AutoWithCopyback` 可在两者间增加显式 VT 回传，方便区分解码和渲染故障。强制模式协商失败要报错。旧配置里的 Vulkan / VA-API 要提示平台不支持，保留原值。
+* 在 [hardware_decode.rs](../crates/tiny-playback/src/hardware_decode.rs) 增加 `VideoToolbox` 后端和 `ForceVideoToolbox` 模式，建议对应 `TINY_HWDEC=videotoolbox`。macOS 的自动模式按 VideoToolbox → 软件解码的顺序尝试。强制模式协商失败要报错。旧配置里的 Vulkan / VA-API 要提示平台不支持，保留原值。
 * 同时改 [AutoDecodePlan](../crates/tiny-playback/src/backend/ffmpeg/hw/auto.rs#L70-L80) 和 [Decoder::open_video](../crates/tiny-playback/src/backend/ffmpeg/codec/decoder_open.rs#L21-L41)。目前非 Linux 会创建 Vulkan 设备，前置检查也仅识别 Vulkan 和 Linux VA-API，单改候选顺序会被提前送入软件解码。
 * 复用 [supports_hw_config](../crates/tiny-playback/src/backend/ffmpeg/hw.rs#L316-L378)，匹配 `AV_HWDEVICE_TYPE_VIDEOTOOLBOX`、`AV_PIX_FMT_VIDEOTOOLBOX` 及 `HW_DEVICE_CTX`。用 `av_hwdevice_ctx_create` 创建设备，给解码器独立引用，保留 [get_format](../crates/tiny-playback/src/backend/ffmpeg/codec.rs#L485-L515) 和[逐帧校验](../crates/tiny-playback/src/backend/ffmpeg/codec/decoder_runtime.rs#L161-L258)。VT 单独配置，跳过 [Vulkan 的额外帧数及 UNSAFE_OUTPUT 标志](../crates/tiny-playback/src/backend/ffmpeg/hw.rs#L228-L265)。
 * [运行时回退](../crates/tiny-playback/src/backend/ffmpeg/playback_loop/video/video_decode_pipeline/queue.rs#L52-L65)依赖错误文本。改为按设备、格式协商、像素传输和渲染错误分类，复用[候选消耗与重新定位](../crates/tiny-playback/src/backend/ffmpeg/playback_loop/run/auto_decode.rs#L41-L96)。普通坏包、用户取消和队列已满不切换后端。显式回传用 `av_hwframe_transfer_data` 保留 NV12/P010，再用 `av_frame_copy_props` 复制属性。

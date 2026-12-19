@@ -205,8 +205,7 @@ impl Decoder {
                 self.hardware_decode_backend()
                     .map(|backend| match backend {
                         #[cfg(target_os = "macos")]
-                        HardwareDecodeBackend::VideoToolbox
-                        | HardwareDecodeBackend::VideoToolboxCopy => "VideoToolbox 硬解后端：",
+                        HardwareDecodeBackend::VideoToolbox => "VideoToolbox 硬解后端：",
                         HardwareDecodeBackend::Vulkan => "Vulkan 硬解后端：",
                         HardwareDecodeBackend::Vaapi | HardwareDecodeBackend::VaapiVulkan => {
                             "VA-API 硬解后端："

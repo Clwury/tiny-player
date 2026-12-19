@@ -58,7 +58,6 @@ enum VideoHwDecodeDevice {
     #[cfg(target_os = "macos")]
     VideoToolbox {
         device: FfmpegAvBufferRef,
-        copyback: bool,
         queued_surfaces: Arc<AtomicUsize>,
     },
     #[cfg(target_os = "linux")]
@@ -173,10 +172,7 @@ impl VideoHwDecodeContext {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn try_create_videotoolbox(
-        copyback: bool,
-        plan: Option<&AutoDecodePlan>,
-    ) -> Result<Self, String> {
+    pub(super) fn try_create_videotoolbox(plan: Option<&AutoDecodePlan>) -> Result<Self, String> {
         let device = match plan {
             Some(plan) => plan.videotoolbox_device(),
             None => Self::create_videotoolbox_device(),
@@ -185,7 +181,6 @@ impl VideoHwDecodeContext {
             pixel_format: ffi::AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX,
             device: VideoHwDecodeDevice::VideoToolbox {
                 device,
-                copyback,
                 queued_surfaces: Arc::default(),
             },
         })
@@ -224,13 +219,7 @@ impl VideoHwDecodeContext {
     pub(super) fn backend(&self) -> HardwareDecodeBackend {
         match &self.device {
             #[cfg(target_os = "macos")]
-            VideoHwDecodeDevice::VideoToolbox {
-                copyback: false, ..
-            } => HardwareDecodeBackend::VideoToolbox,
-            #[cfg(target_os = "macos")]
-            VideoHwDecodeDevice::VideoToolbox { copyback: true, .. } => {
-                HardwareDecodeBackend::VideoToolboxCopy
-            }
+            VideoHwDecodeDevice::VideoToolbox { .. } => HardwareDecodeBackend::VideoToolbox,
             #[cfg(not(target_os = "macos"))]
             VideoHwDecodeDevice::Vulkan(_) => HardwareDecodeBackend::Vulkan,
             #[cfg(target_os = "linux")]

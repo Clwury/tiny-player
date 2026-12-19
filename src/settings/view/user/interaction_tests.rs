@@ -346,9 +346,10 @@ fn user_auto_can_replace_saved_development_values_without_exposing_copyback(
     cx: &mut TestAppContext,
 ) {
     for hardware_decode in [
-        #[cfg(target_os = "macos")]
-        HardwareDecodeMode::ForceVideoToolboxCopy,
         HardwareDecodeMode::ForceVaapi,
+        #[cfg(target_os = "macos")]
+        HardwareDecodeMode::ForceVulkan,
+        #[cfg(not(target_os = "macos"))]
         HardwareDecodeMode::AutoWithCopyback,
     ] {
         let config = PlaybackCacheConfig {
@@ -364,12 +365,11 @@ fn user_auto_can_replace_saved_development_values_without_exposing_copyback(
             cx.debug_bounds("hardware-decode-force-videotoolbox-copy")
                 .is_none()
         );
-        let selector =
-            if cfg!(target_os = "macos") && hardware_decode == HardwareDecodeMode::ForceVaapi {
-                "hardware-decode-unsupported"
-            } else {
-                "hardware-decode-development"
-            };
+        let selector = if cfg!(target_os = "macos") {
+            "hardware-decode-unsupported"
+        } else {
+            "hardware-decode-development"
+        };
         click(cx, selector);
         assert_eq!(root.read_with(cx, |root, _| root.changes), 0);
         assert_eq!(root.read_with(cx, |root, _| root.saved.clone()), config);
