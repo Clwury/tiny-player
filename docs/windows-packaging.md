@@ -1,8 +1,8 @@
-# Windows x64 可移动目录包
+# Windows x64 安装包和便携包
 
-使用 `x86_64-pc-windows-msvc` 构建，生成根目录可直接双击的
-`tiny-player.exe`、运行时 DLL、资源、许可证和校验清单。移动时复制整个目录。
-配置和缓存仍保存在用户目录；这是程序便携包，不是把用户数据也写入程序目录的模式。
+使用 `x86_64-pc-windows-msvc` 构建。EXE 安装包和 ZIP 便携包来自同一个通过 PE
+依赖检查的目录，包括 `tiny-player.exe`、运行时 DLL、资源、许可证和校验清单。
+两种格式共用用户目录中的配置和缓存。
 
 ## 构建条件
 
@@ -10,10 +10,13 @@
 - Visual Studio 2022 C++ x64 工具或 Build Tools，Windows SDK（本次为 10.0.26100.0）。
   SDK 的 `rc.exe` 和 `fxc.exe` 分别用于应用资源和 GPUI release shader。
 - **64 位 Python 3.12**。工具依赖使用锁定的 CPython 3.12 wheel。
-- 首次准备需要网络，后续可使用 `-Offline`。
+- 首次完整打包需要网络，下载缓存就绪后可使用 `-Offline`。
 
 ```powershell
 .\scripts\package-windows.ps1
+
+# 只生成便携目录、ZIP 及其 SHA-256 文件
+.\scripts\package-windows.ps1 -PortableOnly
 ```
 
 脚本会自动查找已安装的 Python 3.12 x64：Python launcher 列出的解释器、PATH、
@@ -25,6 +28,13 @@
 脚本自动定位 Visual Studio 并加载 x64 开发环境，所有下载、SDK 和构建缓存放在
 `target/`，不安装全局 Python 包或系统级 MSYS2。不要设置覆盖项目配置的
 `RUSTFLAGS`、`CARGO_ENCODED_RUSTFLAGS` 等环境变量。
+
+完整打包会按 `packaging/windows/native-lock.json` 中的 URL 和 SHA-256 下载
+Inno Setup 6.7.1 和兼容 6.5 及以上版本的简体中文语言文件，缓存到
+`target/windows-x86_64/downloads/`。每次打包在临时目录以便携模式展开编译器，
+调用 `ISCC.exe` 编译 [tiny-player.iss](../packaging/windows/tiny-player.iss)。
+`-PortableOnly`、`Prepare`、`Check`、`Test` 和 `Clippy` 都会跳过安装器依赖。
+首次生成安装包时请在线运行完整打包命令，以便后续离线构建。
 
 原生依赖由 `packaging/windows/native-lock.json` 固定 URL、版本和 SHA256：
 
@@ -39,7 +49,7 @@ GitHub Actions 的 Windows 作业从发布检查取得 FFmpeg `n9` 系列最新�
 `checksums.sha256`，核对 SHA256 和 SDK 版本所属分支，再生成 `target/windows-x86_64/native-lock.json`。
 环境变量 `TINY_WINDOWS_NATIVE_LOCK` 指定本次构建使用的依赖清单，不修改仓库中锁定的
 本地开发版本。工具和 MSYS2 依赖继续固定；运行时清单记录实际 FFmpeg 版本、SHA256
-和源码位置，并随 ZIP 保存。Cargo 缓存按 FFmpeg SHA256 区分，避免复用旧头文件的绑定。
+和源码位置，随安装包和 ZIP 保存。Cargo 缓存按 FFmpeg SHA256 区分，避免复用旧头文件的绑定。
 流程不依赖旧每日构建地址或长期归档。整体发布步骤见 [Linux 打包说明](linux-packaging.md#github-actions-发布)。
 
 Rust 应用仍使用 MSVC。对原生 DLL 的 C ABI，脚本从导出表生成 `.def`，再通过
@@ -86,10 +96,22 @@ dist/
     README.txt
   tiny-player-<version>-windows-x86_64.zip
   tiny-player-<version>-windows-x86_64.zip.sha256
+  tiny-player-<version>-windows-x86_64-setup.exe
+  tiny-player-<version>-windows-x86_64-setup.exe.sha256
 ```
 
-重复打包会把旧目录重命名为 `.previous-时间戳`，ZIP 更新为新版本。
-不要只复制 exe。用户机器无需 Rust、Python、Visual Studio、FFmpeg 安装或 PATH 配置。
+脚本先生成所选格式及其 SHA-256 文件，再将结果移入 `dist/`。同版本重复打包时，
+旧目录会加上 `.previous-时间戳` 后缀。安装包和 ZIP 均未签名。
+
+## 安装、升级与卸载
+
+- 运行 `*-setup.exe`，选择简体中文或英文。安装器以当前用户权限运行，默认安装到
+  `%LOCALAPPDATA%\Programs\Tiny Player`，创建开始菜单快捷方式，桌面快捷方式可选。
+- 关闭 Tiny Player 后运行新版安装包。固定的 `AppId` 让安装器沿用上次的目录，
+  覆盖程序文件并更新 Windows 中的版本记录。应用显示版本和文件名保留 `-rc.6` 等预发布标记。
+- 在 Windows 设置的“应用”中卸载 Tiny Player。卸载程序位于安装目录的 `uninstall/` 子目录，
+  用户配置与缓存位于程序目录之外。
+- 使用 ZIP 时，完整解压后双击根目录的 `tiny-player.exe`。移动时复制整个目录。
 
 ## 运行条件与检查
 
@@ -139,5 +161,8 @@ $native = Get-Content .\target\windows-x86_64\paths.json -Raw | ConvertFrom-Json
 & $native.python packaging\windows\bundle.py --verify "D:\播放器\tiny-player-<version>-windows-x86_64"
 ```
 
-此流程生成未签名的目录和 ZIP，不生成 installer。原生包版本、来源、构建元数据、
-许可证及 Rust 依赖信息随包保存，供后续发布时核对。
+GitHub Actions 在 Windows 上核对两个下载文件的 SHA-256，再运行
+[安装测试](../packaging/windows/smoke_test.py)。测试在包含中文和空格的临时路径下
+静默安装，检查当前用户的卸载记录和快捷方式，修改一个文件后重新安装并验证修复，
+两次都逐个比对安装文件和 ZIP 内容，最后卸载。发布作业在上传 GitHub Release 前再次校验
+两个包的 SHA-256。图形界面和实际播放需要在有显卡驱动的 Windows 机器上验收。

@@ -46,7 +46,7 @@ class LatestFfmpegTests(unittest.TestCase):
         self.assertEqual(resolved["ffmpeg"]["version"], "n9.1-10-g123abcd-20261207")
         self.assertEqual(resolved["ffmpeg"]["source_url"], "https://github.com/FFmpeg/FFmpeg/tree/123abcd")
         self.assertTrue(resolved["ffmpeg"]["build_source"].endswith(self.recipe_commit))
-        for key in ("tools", "packages", "target", "python"):
+        for key in ("tools", "packages", "target", "python", "installer"):
             self.assertEqual(resolved[key], original[key])
         self.assertEqual(original_path.read_bytes(), original_bytes)
         self.assertEqual((self.output.parent / "downloads" / archive.name).read_bytes(), archive.read_bytes())

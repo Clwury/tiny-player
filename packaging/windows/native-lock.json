@@ -2,6 +2,18 @@
   "schema": 1,
   "target": "x86_64-pc-windows-msvc",
   "python": "3.12",
+  "installer": {
+    "compiler": {
+      "filename": "innosetup-6.7.1.exe",
+      "url": "https://github.com/jrsoftware/issrc/releases/download/is-6_7_1/innosetup-6.7.1.exe",
+      "sha256": "4d11e8050b6185e0d49bd9e8cc661a7a59f44959a621d31d11033124c4e8a7b0"
+    },
+    "chinese": {
+      "filename": "ChineseSimplified-7.0.2.isl",
+      "url": "https://raw.githubusercontent.com/jrsoftware/issrc/is-7_0_2/Files/Languages/ChineseSimplified.isl",
+      "sha256": "6753be2c5e2740d859900fd902824db2ec568da5c5b52486524c9762d778b0b0"
+    }
+  },
   "tools": [
     {
       "name": "libclang",

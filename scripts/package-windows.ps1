@@ -5,7 +5,8 @@ param(
     [switch]$SkipBuild,
     [string]$TestFilter,
     [ValidateSet('Package', 'Prepare', 'Check', 'Test', 'Clippy')]
-    [string]$Mode = 'Package'
+    [string]$Mode = 'Package',
+    [switch]$PortableOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -116,8 +117,11 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Cargo $Mode failed." }
     }
     if ($Mode -eq 'Package') {
-        & $Python 'packaging/windows/bundle.py'
-        if ($LASTEXITCODE -ne 0) { throw 'Portable bundle verification failed.' }
+        $bundleArgs = @('packaging/windows/bundle.py')
+        if (-not $PortableOnly) { $bundleArgs += '--installer' }
+        if ($Offline) { $bundleArgs += '--offline' }
+        & $Python @bundleArgs
+        if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed.' }
     }
 }
 finally {

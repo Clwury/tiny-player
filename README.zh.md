@@ -27,7 +27,7 @@ Tiny Player 是使用 Rust 和 GPUI 构建的原生 Emby 桌面客户端，支�
 | 平台 | 运行要求 |
 | --- | --- |
 | Linux 预编译包 | x86_64 GNU/Linux，glibc 2.39 或更新版本，Wayland 或 X11 桌面会话 |
-| Windows 便携包 | Windows 10 22H2 / Windows 11 x64，支持 Direct3D 11 的显卡与驱动 |
+| Windows 安装包和便携包 | Windows 10 22H2 / Windows 11 x64，支持 Direct3D 11 的显卡与驱动 |
 | Linux 和 Windows 视频处理 | 软件解码和硬件解码都需要 Vulkan 驱动 |
 | macOS 应用包 | Apple Silicon，macOS 13 或更新版本。包内自带 FFmpeg，无需 Vulkan 或 libplacebo |
 
@@ -40,7 +40,7 @@ Windows 上默认尝试由 Vulkan 直接写入 GPUI 的 D3D11 共享纹理。两
 
 Linux 预编译包包含 FFmpeg、libplacebo 及部分依赖，系统还需提供 Vulkan loader、ALSA 及音频配置、Fontconfig、FreeType、字体、XKB 键盘数据、系统 CA 证书，以及与 Ubuntu 24.04（GCC 13）或更新版本兼容的 GCC/C++ 运行库。glibc 2.39 是预编译包的运行基线，其他方式构建时以构建环境和依赖要求为准。
 
-Windows 便携包包含多媒体依赖与 Vulkan loader，显卡的 Vulkan 驱动由系统提供。运行便携包无需安装 Rust、Python、Visual Studio 或 FFmpeg。
+Windows 安装包和便携包均包含多媒体依赖与 Vulkan loader，显卡的 Vulkan 驱动由系统提供。运行应用无需安装 Rust、Python、Visual Studio 或 FFmpeg。
 
 Linux 播放时会在支持 idle-inhibit 协议的 Wayland 窗口上建立空闲抑制，并单独向 `xdg-desktop-portal` 申请会话空闲与睡眠抑制。会话空闲请求失败时尝试 `org.freedesktop.ScreenSaver`，睡眠请求失败时尝试 logind；睡眠抑制失败不影响已成功的空闲抑制。会话级抑制可在切换工作区后继续生效，仅有 Wayland 窗口级抑制时则取决于窗口可见性。各机制均不可用时会记录日志，播放仍继续。手动锁屏与用户主动触发的睡眠由系统控制。
 
@@ -112,11 +112,14 @@ chmod +x "tiny-player-<version>-linux-x86_64.AppImage"
 
 AppImage 内嵌 GitHub Release 更新信息，并提供同名 `.zsync`，供外部 AppImageUpdate 工具执行差量更新。更新或手动替换 AppImage 前请关闭 Tiny Player。双击启动和自动安装桌面菜单取决于桌面环境。AppImage 与 tar.gz 共用原有用户配置与缓存路径，不将配置存放在 AppImage 旁。
 
-### Windows 便携包
+### Windows 安装包和便携包
 
-适用于 **Windows 10 22H2 / Windows 11 x64（64 位 Intel/AMD）**。前往 [GitHub 最新发布页](https://github.com/Clwury/tiny-player/releases/latest)下载 `tiny-player-<version>-windows-x86_64.zip`。
+适用于 **Windows 10 22H2 / Windows 11 x64（64 位 Intel/AMD）**。在 [GitHub 发布页](https://github.com/Clwury/tiny-player/releases/latest) 选择一种格式，使用同名 `.sha256` 文件核对下载。两个包均未签名。
 
-完整解压 `tiny-player-<version>-windows-x86_64.zip`（`<version>` 为所下载包的实际版本号），双击目录中的 `tiny-player.exe`。移动应用时保留整个目录，包括 DLL 和 `share/` 资源。配置与缓存保存在 Windows 用户目录中。
+- **安装版** 运行 `tiny-player-<version>-windows-x86_64-setup.exe`，按向导为当前用户安装。可从开始菜单启动，也可选择创建桌面快捷方式。升级时关闭应用并运行新版安装包。卸载时在 Windows 设置的“应用”中找到 Tiny Player。
+- **便携版** 完整解压 `tiny-player-<version>-windows-x86_64.zip`，双击 `tiny-player.exe`。移动时保留整个目录，包括 DLL 和 `share/` 资源。
+
+两种格式共用 Windows 用户目录中的配置与缓存。
 
 自行构建需要 Rust MSVC 工具链 1.100 或更高版本、Visual Studio 2022 C++ x64 Build Tools、Windows SDK，以及 64 位 Python 3.12。在仓库根目录的 PowerShell 中运行：
 
@@ -124,15 +127,38 @@ AppImage 内嵌 GitHub Release 更新信息，并提供同名 `.zsync`，供外�
 .\scripts\package-windows.ps1
 ```
 
-脚本准备原生依赖并生成 `dist/` 下的应用目录与 ZIP。详细环境准备、离线构建与检查方法见 [Windows 打包说明](docs/windows-packaging.md)。
+脚本会准备原生依赖和 Inno Setup 6，在 `dist/` 中生成应用目录、ZIP、EXE 安装包和各自的 SHA-256 文件。仅生成便携包时加 `-PortableOnly`。详见 [Windows 打包说明](docs/windows-packaging.md)。
 
 ### macOS 应用包与源码构建
 
-双击打开 `tiny-player-<version>-macos-arm64.dmg`，将 `Tiny Player.app` 拖到镜像中的“应用程序”快捷方式上，复制完成后推出镜像。如果下载的是 ZIP，解压后将应用移至“应用程序”。下载时请核对同名 SHA-256 文件和发布说明里的签名状态。临时签名包未经 Apple 公证，系统可能阻止打开。
+适用于运行 **macOS 13 或更高版本的 Apple Silicon Mac**。从 [GitHub 发布页](https://github.com/Clwury/tiny-player/releases/latest) 下载安装包和同名 `.sha256` 文件，查看发布说明中的签名状态。在两个文件所在的目录运行以下命令，确认所选安装包的校验结果为 `OK`。
 
-按 `⌘,` 打开设置，按 `⌃⌘F` 切换全屏。关闭最后一个窗口后，点按 Dock 图标可重新打开主窗口。
+```sh
+shasum -a 256 -c tiny-player-*-macos-arm64.*.sha256
+```
 
-准备 Rust 1.100 或以上版本、Xcode Command Line Tools、pkg-config 和带 VideoToolbox 的 FFmpeg 8.1 或 9.x。可使用 Homebrew 安装原生依赖。
+- **DMG** 双击打开 `tiny-player-<version>-macos-arm64.dmg`，将 `Tiny Player.app` 拖到“应用程序”快捷方式上，复制完成后推出镜像。
+- **ZIP** 解压 `tiny-player-<version>-macos-arm64.zip`，将整个 `Tiny Player.app` 移到“应用程序”文件夹。
+
+#### 首次打开时提示“Apple 无法验证 Tiny Player 是否包含恶意软件”
+
+发布说明标为 `ad-hoc` 的版本使用临时签名，未经 Apple 公证。macOS 也可能提示无法验证开发者。确认安装包来自本项目的 GitHub 发布页且 SHA-256 校验通过后，可按以下步骤打开。
+
+1. 在提示框中点按**完成**，保留应用。
+2. 前往**系统设置 → 隐私与安全性**（部分版本显示为“隐私与安全”），向下滚动到**安全性**，找到 Tiny Player 并点按**仍要打开**。如果这里显示的是**打开**，先点按它。
+3. 按提示验证身份并确认打开。之后可直接双击启动这个版本。
+
+“仍要打开”按钮通常在尝试打开应用后显示约一小时。如果按钮已消失，请再次双击 Tiny Player，然后返回上述设置页面。详见 [Apple 支持](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)。
+
+也可以在“终端”中运行以下命令，仅移除已核验的 `Tiny Player.app` 及其内容的下载隔离标记，然后重新打开应用。
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/Tiny Player.app"
+```
+
+#### 从源码构建 macOS 应用
+
+准备 Rust 1.100 或更高版本、Xcode Command Line Tools、pkg-config 和支持 VideoToolbox 的 FFmpeg 8.1 或 9.x。在仓库根目录运行以下命令，用 Homebrew 安装原生依赖并启动应用。
 
 ```sh
 brew install pkgconf ffmpeg
@@ -141,7 +167,7 @@ cargo run --locked --bin tiny-player
 
 默认先尝试 VideoToolbox，失败后回退软件解码。Metal 原生采样 8 位和 10 位双平面视频，支持 HDR10、HLG 与 Dolby Vision Profile 5。支持 EDR 的屏幕可显示更亮的高光，其他屏幕使用 SDR 色调映射。Profile 7/8 使用兼容基础层，不合成 FEL。详见 [macOS 播放与验证](docs/gpui-video-macos.md)。
 
-运行 `bash scripts/package-macos.sh` 可在 `dist/` 生成 DMG、ZIP 和各自的 SHA-256 校验文件。依赖、签名、公证和 CI 详见 [macOS 打包说明](docs/macos-packaging.md)。
+如需打包，请准备 Python 3.11 或更高版本，在仓库根目录运行 `bash scripts/package-macos.sh`。脚本会自行构建 FFmpeg，默认使用临时签名，在 `dist/` 生成 DMG、ZIP 和各自的 SHA-256 校验文件。签名、公证和 CI 详见 [macOS 打包说明](docs/macos-packaging.md)。
 
 ### 从源码运行
 

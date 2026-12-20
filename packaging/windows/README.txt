@@ -1,9 +1,13 @@
-Tiny Player - Windows x64 portable package
+Tiny Player for Windows x64
 
-Extract the entire ZIP, then double-click tiny-player.exe.
+If you used the installer, launch Tiny Player from the Start menu. Close
+the app and run a newer installer to upgrade. To uninstall, find Tiny
+Player under Apps in Windows Settings.
+
+For portable use, extract the entire ZIP and double-click tiny-player.exe.
 Move or copy the whole directory together, including DLLs and share/.
-No installer, administrator privileges, Rust, Python, FFmpeg installation,
-Visual Studio, or PATH changes are required on the destination machine.
+Both packages work without administrator privileges, Rust, Python, Visual
+Studio, a separate FFmpeg installation, or PATH changes.
 
 Target: Windows 10 22H2 / Windows 11 x64 with current graphics drivers. The UI uses Direct3D;
 video processing uses Vulkan. The Vulkan loader is included, but a working

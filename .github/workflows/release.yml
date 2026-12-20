@@ -81,6 +81,7 @@ jobs:
           cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/cargo-metadata.json"
           python3 -B scripts/check_ui_boundaries.py --metadata "$RUNNER_TEMP/cargo-metadata.json"
           python3 -B -m unittest discover -s scripts -p 'test_*.py' -v
+          python3 -B -m unittest discover -s packaging/windows -p 'test_*.py' -v
 
   linux:
     name: Build Linux x86_64 package
@@ -160,7 +161,7 @@ jobs:
           compression-level: 0
 
   windows:
-    name: Build Windows x86_64 portable package
+    name: Build Windows x86_64 ZIP and installer
     needs: checks
     runs-on: windows-2022
     timeout-minutes: 120
@@ -206,8 +207,10 @@ jobs:
         run: |
           ./scripts/package-windows.ps1 -Mode Test
           ./scripts/package-windows.ps1 -Mode Clippy
-      - name: Assemble and audit Windows portable package
+      - name: Assemble and audit Windows ZIP and installer
         run: ./scripts/package-windows.ps1
+      - name: Verify checksums, installation, repair and uninstall
+        run: python -B packaging/windows/smoke_test.py
       - name: Upload Windows release files
         uses: actions/upload-artifact@v7
         with:
@@ -215,6 +218,8 @@ jobs:
           path: |
             dist/tiny-player-${{ needs.checks.outputs.version }}-windows-x86_64.zip
             dist/tiny-player-${{ needs.checks.outputs.version }}-windows-x86_64.zip.sha256
+            dist/tiny-player-${{ needs.checks.outputs.version }}-windows-x86_64-setup.exe
+            dist/tiny-player-${{ needs.checks.outputs.version }}-windows-x86_64-setup.exe.sha256
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
@@ -270,6 +275,8 @@ jobs:
             "tiny-player-$RELEASE_VERSION-linux-x86_64.AppImage.zsync"
             "tiny-player-$RELEASE_VERSION-windows-x86_64.zip"
             "tiny-player-$RELEASE_VERSION-windows-x86_64.zip.sha256"
+            "tiny-player-$RELEASE_VERSION-windows-x86_64-setup.exe"
+            "tiny-player-$RELEASE_VERSION-windows-x86_64-setup.exe.sha256"
             "tiny-player-$RELEASE_VERSION-macos-arm64.zip"
             "tiny-player-$RELEASE_VERSION-macos-arm64.zip.sha256"
             "tiny-player-$RELEASE_VERSION-macos-arm64.dmg"
@@ -282,6 +289,7 @@ jobs:
             "tiny-player-$RELEASE_VERSION-linux-x86_64.tar.gz.sha256" \
             "tiny-player-$RELEASE_VERSION-linux-x86_64.AppImage.sha256" \
             "tiny-player-$RELEASE_VERSION-windows-x86_64.zip.sha256" \
+            "tiny-player-$RELEASE_VERSION-windows-x86_64-setup.exe.sha256" \
             "tiny-player-$RELEASE_VERSION-macos-arm64.zip.sha256" \
             "tiny-player-$RELEASE_VERSION-macos-arm64.dmg.sha256"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
@@ -290,7 +298,8 @@ jobs:
           Both Linux formats use the same audited payload; host Vulkan drivers, audio/font configuration and desktop portals are still required as applicable.
           AppImage updates: close the app and replace the file; settings and caches are shared with the tar.gz package. No automatic menu installation or updates, or double-click support, are guaranteed.
           AppImage update information and the matching .zsync file are included for external AppImageUpdate tools.
-          Windows: Windows 10 22H2 / Windows 11 x64; extract the entire ZIP and run tiny-player.exe.
+          On Windows 10 22H2 or Windows 11 x64, run the setup EXE to install or upgrade Tiny Player for your account.
+          For portable use, extract the entire ZIP and run tiny-player.exe. Both Windows packages are unsigned.
           On Apple Silicon with macOS 13 or newer, open the DMG, drag Tiny Player.app to Applications and eject the image.
           You can also extract the ZIP and move Tiny Player.app to Applications.
           Signing status for the macOS app and disk image is $MACOS_SIGNATURE. Gatekeeper may block ad-hoc builds.

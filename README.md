@@ -27,13 +27,13 @@ Tiny Player is a native Emby desktop client for Linux, Windows and macOS, built 
 | Platform | Requirements |
 | --- | --- |
 | Linux prebuilt bundle | x86_64 GNU/Linux, glibc 2.39 or later, and a Wayland or X11 desktop session |
-| Windows portable bundle | Windows 10 22H2 / Windows 11 x64, with a GPU and driver supporting Direct3D 11 |
+| Windows installer and portable ZIP | Windows 10 22H2 / Windows 11 x64, with a GPU and driver supporting Direct3D 11 |
 | Linux and Windows video processing | A working Vulkan GPU driver, including when software decoding is used |
 | macOS app | Apple Silicon running macOS 13 or later. Includes FFmpeg. No Vulkan or libplacebo required. |
 
 The Linux prebuilt bundle includes FFmpeg, libplacebo, and selected dependencies. The system must also provide a Vulkan loader, ALSA and audio configuration, Fontconfig, FreeType, fonts, XKB keyboard data, system CA certificates, and GCC/C++ runtime libraries compatible with Ubuntu 24.04 (GCC 13) or later. The glibc 2.39 baseline applies to the prebuilt bundle; requirements for other builds depend on their build environment and dependencies.
 
-The Windows portable bundle includes multimedia dependencies and a Vulkan loader. The system must provide the GPU's Vulkan driver. Running the portable bundle does not require Rust, Python, Visual Studio, or a separate FFmpeg installation.
+Both Windows packages include multimedia dependencies and a Vulkan loader. The system must provide the GPU's Vulkan driver. Running Tiny Player requires no Rust, Python, Visual Studio, or separate FFmpeg installation.
 
 The Linux bundle also requires host `libva.so.2`, `libva-drm.so.2`, and `libdrm.so.2` compatible with Ubuntu 24.04 or later. VA-API needs a compatible host driver and device access; optionally set `TINY_VAAPI_DEVICE=/dev/dri/renderD128`. User Auto tries Vulkan first on Linux NVIDIA GPUs and VA-API mapping first on other Linux GPUs, followed by the other GPU path and software decoding. Development settings retain **Force VA-API (copyback)** and include copyback before software in their Auto policy; `TINY_HWDEC=vaapi` and `auto-copy` select these development modes. Windows retains Vulkan followed by software. See [decoder settings](docs/settings.md) and [hardware verification](docs/playback-engine.md).
 For the GPU performance path, select **Force VA-API (map to Vulkan)** or use `TINY_HWDEC=vaapi-vulkan`. This imports NV12/P010 through DMA-BUF without downloading the decoded YUV frame. It requires Vulkan external memory, DRM modifiers and synchronization support; forced-mode failures are reported, and copyback remains selectable in development settings.
@@ -112,11 +112,14 @@ The static musl runtime does not require `libfuse2`, but normal AppImage mountin
 
 AppImages embed GitHub Release update information and include a matching `.zsync` file for external AppImageUpdate tools. Close Tiny Player before updating or manually replacing the AppImage. Double-click launching and automatic desktop menu installation depend on the desktop environment. AppImage and tar.gz builds share the existing user settings and cache locations; settings are not stored beside the AppImage.
 
-### Windows Portable Bundle
+### Windows Installer and Portable ZIP
 
-For **Windows 10 22H2 / Windows 11 x64 (64-bit Intel/AMD)**. Download `tiny-player-<version>-windows-x86_64.zip` from [the latest GitHub release](https://github.com/Clwury/tiny-player/releases/latest).
+For **Windows 10 22H2 / Windows 11 x64 (64-bit Intel/AMD)**, choose a package from [the latest GitHub release](https://github.com/Clwury/tiny-player/releases/latest) and verify the download with its matching `.sha256` file. Both packages are unsigned.
 
-Extract the complete `tiny-player-<version>-windows-x86_64.zip` archive (`<version>` is the downloaded bundle's version) and double-click `tiny-player.exe`. Keep the entire directory together when moving the application, including its DLLs and `share/` resources. Settings and caches are stored in your Windows user profile.
+- **Installer** Run `tiny-player-<version>-windows-x86_64-setup.exe` to install for your account. Launch Tiny Player from the Start menu or the optional desktop shortcut. Close the app and run the new installer to upgrade. To uninstall, find Tiny Player under Apps in Windows Settings.
+- **Portable ZIP** Extract the entire `tiny-player-<version>-windows-x86_64.zip` archive and double-click `tiny-player.exe`. Keep the directory together when moving it, including the DLLs and `share/` resources.
+
+Both formats share settings and caches in your Windows user profile.
 
 Building the bundle requires the Rust MSVC toolchain (1.100 or later), Visual Studio 2022 C++ x64 Build Tools, the Windows SDK, and 64-bit Python 3.12. Run the following in PowerShell from the repository root:
 
@@ -124,15 +127,38 @@ Building the bundle requires the Rust MSVC toolchain (1.100 or later), Visual St
 .\scripts\package-windows.ps1
 ```
 
-The script prepares native dependencies and generates the application directory and ZIP in `dist/`. See the [Windows packaging guide](docs/windows-packaging.md) for environment setup, offline builds, and validation commands.
+The script prepares native dependencies and Inno Setup 6, then writes the application directory, ZIP, EXE installer and matching SHA-256 files to `dist/`. Use `-PortableOnly` for the portable bundle alone. See the [Windows packaging guide](docs/windows-packaging.md) for offline builds and validation.
 
 ### macOS App and Source Build
 
-Open `tiny-player-<version>-macos-arm64.dmg`, drag `Tiny Player.app` onto the Applications shortcut, then eject the disk image. If you downloaded the ZIP, extract it and move the app to Applications. Check the matching SHA-256 file and the signature status in the release notes. Gatekeeper may block ad-hoc builds without Apple notarization.
+For **Apple Silicon Macs running macOS 13 or later**, download a package and its matching `.sha256` file from [GitHub Releases](https://github.com/Clwury/tiny-player/releases/latest). Check the signing status in the release notes. Run this command in the folder containing both files and confirm that it reports `OK` for your package.
 
-Press `⌘,` for settings and `⌃⌘F` for fullscreen. Click the Dock icon to reopen the main window after closing the last window.
+```sh
+shasum -a 256 -c tiny-player-*-macos-arm64.*.sha256
+```
 
-Install Rust 1.100 or later, Xcode Command Line Tools, pkg-config and FFmpeg 8.1 or 9.x with VideoToolbox enabled. To install the native dependencies with Homebrew and start the app, run
+- **DMG** Open `tiny-player-<version>-macos-arm64.dmg`, drag `Tiny Player.app` onto the Applications shortcut, then eject the disk image once copying finishes.
+- **ZIP** Extract `tiny-player-<version>-macos-arm64.zip` and move the entire `Tiny Player.app` to Applications.
+
+#### If Apple can’t verify that Tiny Player is free of malware
+
+Releases marked `ad-hoc` use an ad hoc signature and lack Apple notarization. On first launch, macOS may show this alert or say it can’t verify the developer. If you downloaded the package from this project’s GitHub Releases page and verified its SHA-256 checksum, you can open it with these steps.
+
+1. Click **Done** to dismiss the alert and keep the app.
+2. Go to **System Settings → Privacy & Security**, scroll down to **Security**, and click **Open Anyway** for Tiny Player. If you see **Open** first, click it to reveal **Open Anyway**.
+3. Authenticate if prompted and confirm that you want to open the app. You can then double-click this version to launch it.
+
+**Open Anyway** is usually available for about an hour after you try to open the app. If the button has disappeared, double-click Tiny Player again and return to Privacy & Security. See [Apple Support](https://support.apple.com/guide/mac-help/mh40616/mac).
+
+Alternatively, after verifying the download, run this command in Terminal to remove only the download quarantine attribute from `Tiny Player.app` and its contents. Then reopen the app.
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/Tiny Player.app"
+```
+
+#### Build the macOS app from source
+
+Install Rust 1.100 or later, Xcode Command Line Tools, pkg-config and FFmpeg 8.1 or 9.x with VideoToolbox enabled. Run these commands from the repository root to install the native dependencies with Homebrew and start the app.
 
 ```sh
 brew install pkgconf ffmpeg
@@ -141,7 +167,7 @@ cargo run --locked --bin tiny-player
 
 Auto tries VideoToolbox first and falls back to software decoding. Metal samples native 8-bit and 10-bit video planes and supports HDR10, HLG and Dolby Vision Profile 5. Highlights use available EDR headroom or map to SDR. Profiles 7 and 8 use the compatible base layer without FEL reconstruction. See [macOS playback and tests](docs/gpui-video-macos.md).
 
-Run `bash scripts/package-macos.sh` to build the DMG, ZIP and their SHA-256 files in `dist/`. See [macOS packaging](docs/macos-packaging.md) for dependencies, signing, notarization and CI.
+To package the app, install Python 3.11 or later and run `bash scripts/package-macos.sh` from the repository root. The script builds its own FFmpeg, uses ad hoc signing by default and writes the DMG, ZIP and their SHA-256 files to `dist/`. See [macOS packaging](docs/macos-packaging.md) for signing, notarization and CI.
 
 ### Running from Source
 

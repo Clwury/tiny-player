@@ -1,16 +1,18 @@
-"""Collect and verify the complete x64 portable application's DLL closure."""
+"""Build the Windows x64 ZIP and installer from the same audited application."""
 
 import argparse
+from contextlib import ExitStack
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import tomllib
 import zipfile
 
-from prepare import CACHE, LOCK_PATH, ROOT, load_tools, sha256
+from prepare import CACHE, LOCK_PATH, ROOT, download, load_tools, sha256
 
 # Only OS components may be left out. Do not treat an arbitrary DLL found on
 # this build machine as a Windows component (e.g. vcruntime or codec SDK DLLs).
@@ -108,16 +110,9 @@ def collect_rust_licenses(destination):
     (destination / "index.json").write_text(json.dumps(index, indent=2) + "\n")
 
 
-def build_bundle():
-    lock = json.loads(LOCK_PATH.read_text())
-    load_tools(lock, offline=True)
+def collect_payload(stage, lock, version):
     paths = json.loads((CACHE / "paths.json").read_text())
-    version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
-    dist = ROOT / "dist"
-    name = f"tiny-player-{version}-windows-x86_64"
-    destination = dist / name
-    stage = CACHE / ("bundle-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
-    stage.mkdir(parents=True)
+    stage.mkdir()
     executable = ROOT / "target/x86_64-pc-windows-msvc/release/tiny-player.exe"
     shutil.copy2(executable, stage / "tiny-player.exe")
     sources = {}
@@ -186,31 +181,107 @@ def build_bundle():
                for p in sorted(stage.rglob("*")) if p.is_file()},
     )
     (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    dist.mkdir(exist_ok=True)
-    # Keep an earlier result rather than deleting arbitrary directories.
-    if destination.exists():
-        destination.rename(dist / (name + ".previous-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f")))
-    stage.rename(destination)
-    archive = dist / (name + ".zip")
-    partial_archive = archive.with_suffix(".zip.partial")
+    print(f"Verified {len(binaries)} x64 binaries.")
+
+
+def build_installer(stage, setup, version, tools, offline):
+    bootstrap = download(tools["compiler"], offline)
+    messages = download(tools["chinese"], offline)
+    compiler = setup.parent / "inno"
+    # Extract the pinned compiler in portable mode, scoped to this build.
+    subprocess.run([
+        bootstrap, "/PORTABLE=1", "/CURRENTUSER", "/NOICONS", "/SP-",
+        "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/DIR={compiler}",
+    ], check=True)
+    # Match build.rs: the PE resource is numeric, the display version is SemVer.
+    numeric_version = re.split(r"[-+]", version, maxsplit=1)[0] + ".0"
+    subprocess.run([
+        compiler / "ISCC.exe", "/Q", f"/O{setup.parent}", f"/F{setup.stem}",
+        f"/DAppVersion={version}", f"/DNumericVersion={numeric_version}",
+        f"/DPayloadDir={stage}", f"/DChineseMessages={messages}",
+        Path(__file__).with_name("tiny-player.iss"),
+    ], check=True)
+    if not setup.is_file() or not setup.stat().st_size:
+        raise RuntimeError(f"Inno Setup did not produce {setup.name}")
+
+
+def build_zip(stage, archive, name):
     # Cargo's unpacked license files can carry Unix epoch timestamps.
-    with zipfile.ZipFile(partial_archive, "w", compression=zipfile.ZIP_DEFLATED,
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED,
                          compresslevel=6, strict_timestamps=False) as output:
-        for path in sorted(destination.rglob("*")):
+        for path in sorted(stage.rglob("*")):
             if path.is_file():
-                output.write(path, str(Path(name) / path.relative_to(destination)))
-    partial_archive.replace(archive)
-    archive.with_suffix(".zip.sha256").write_text(f"{sha256(archive)}  {archive.name}\n")
-    print(f"Verified {len(binaries)} x64 binaries: {destination}")
-    print(f"Portable ZIP: {archive} ({archive.stat().st_size / 1024**2:.1f} MiB)")
+                output.write(path, Path(name) / path.relative_to(stage))
+
+
+def publish_bundle(stage, destination, files):
+    """Restore the previous set if Windows locks a file during publication."""
+    dist = destination.parent
+    dist.mkdir(exist_ok=True)
+    suffix = datetime.now().strftime(".previous-%Y%m%d-%H%M%S-%f")
+    previous_files = []
+    with ExitStack() as rollback:
+        for source in files:
+            target = dist / source.name
+            if target.is_dir():
+                raise IsADirectoryError(target)
+            if target.exists():
+                previous = target.rename(dist / (target.name + suffix))
+                rollback.callback(previous.rename, target)
+                previous_files.append(previous)
+            source.rename(target)
+            rollback.callback(target.rename, source)
+
+        # Preserve the previous unpacked directory, including any user additions.
+        if destination.exists():
+            previous = destination.rename(dist / (destination.name + suffix))
+            rollback.callback(previous.rename, destination)
+        stage.rename(destination)
+        rollback.pop_all()
+    for previous in previous_files:
+        previous.unlink()
+
+
+def build_bundle(*, installer=False, offline=False):
+    lock = json.loads(LOCK_PATH.read_text())
+    load_tools(lock, offline=True)
+    version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
+    name = f"tiny-player-{version}-windows-x86_64"
+    dist = ROOT / "dist"
+    destination = dist / name
+    with tempfile.TemporaryDirectory(dir=CACHE) as temporary:
+        work = Path(temporary)
+        stage = work / "payload"
+        collect_payload(stage, lock, version)
+        archive = work / f"{name}.zip"
+        build_zip(stage, archive, name)
+        artifacts = [archive]
+        if installer:
+            setup = work / f"{name}-setup.exe"
+            build_installer(stage, setup, version, lock["installer"], offline)
+            artifacts.append(setup)
+        files = []
+        for artifact in artifacts:
+            checksum = work / f"{artifact.name}.sha256"
+            checksum.write_text(f"{sha256(artifact)}  {artifact.name}\n", encoding="ascii", newline="\n")
+            files.extend([artifact, checksum])
+
+        publish_bundle(stage, destination, files)
+        print(f"Application directory: {destination}")
+        for artifact in artifacts:
+            output = dist / artifact.name
+            print(f"{output} ({output.stat().st_size / 1024**2:.1f} MiB)")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verify", type=Path)
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--verify", type=Path)
+    operation.add_argument("--installer", action="store_true", help="Also generate the Inno Setup installer")
+    parser.add_argument("--offline", action="store_true", help="Only use cached installer dependencies")
     args = parser.parse_args()
     if args.verify:
         load_tools(json.loads(LOCK_PATH.read_text()), offline=True)
         print(json.dumps(verify(args.verify), indent=2))
     else:
-        build_bundle()
+        build_bundle(installer=args.installer, offline=args.offline)
