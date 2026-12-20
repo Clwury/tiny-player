@@ -127,10 +127,10 @@ impl PlaybackFrameState {
         if paused || !*ENABLED {
             return;
         }
-        let Some(image) = self.current.as_ref().filter(|image| image.is_external()) else {
-            return;
+        let size = match &self.current {
+            Some(VisibleFrame::Image(image)) if image.is_external() => image.size(0),
+            _ => return,
         };
-        let size = image.size(0);
         let previous = RenderSize {
             width: size.width.0 as u32,
             height: size.height.0 as u32,
