@@ -22,7 +22,7 @@ pub(super) mod windows;
 const WINDOW_BORDER_WIDTH: Pixels = px(1.0);
 
 /// Linux can fall back to system decorations even when we requested Client.
-/// AppKit owns the macOS window frame, dragging and traffic lights.
+/// AppKit owns the macOS window frame and traffic lights.
 pub(crate) fn window_uses_system_decorations(window: &Window) -> bool {
     cfg!(target_os = "macos")
         || (cfg!(target_os = "linux") && matches!(window.window_decorations(), Decorations::Server))
@@ -335,6 +335,9 @@ pub(crate) fn app_window_options(
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(minimum_size),
+        // Route presses across the full custom titlebar to GPUI, including
+        // the area where AppKit normally intercepts clicks for dragging.
+        app_owns_titlebar_drag: cfg!(target_os = "macos"),
         window_decorations: Some(if cfg!(any(target_os = "windows", target_os = "macos")) {
             WindowDecorations::Server
         } else {
@@ -501,7 +504,7 @@ mod tests {
             titlebar.traffic_light_position.is_some(),
             cfg!(target_os = "macos")
         );
-        assert!(!options.app_owns_titlebar_drag);
+        assert_eq!(options.app_owns_titlebar_drag, cfg!(target_os = "macos"));
         if cfg!(any(target_os = "windows", target_os = "macos")) {
             assert_eq!(options.window_decorations, Some(WindowDecorations::Server));
             assert_eq!(
@@ -594,6 +597,42 @@ mod tests {
         let settings = app.read_with(main_cx, |app, _| app.settings_window.unwrap());
         let settings_cx = VisualTestContext::from_window(settings.into(), &main_cx.cx);
         (main_cx, settings_cx)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn macos_titlebar_handles_left_double_clicks_on_the_title_and_background(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{MouseButton, MouseDownEvent, PlatformInput};
+
+        let (main_cx, mut settings_cx) = main_and_settings_windows(cx);
+        for cx in [main_cx, &mut settings_cx] {
+            let bar = cx.debug_bounds("macos-titlebar").unwrap();
+            let title = cx.debug_bounds("macos-window-title").unwrap();
+            for position in [
+                title.center(),
+                point(bar.right() - px(24.0), bar.center().y),
+            ] {
+                for button in [MouseButton::Left, MouseButton::Right] {
+                    let result = cx.update(|window, cx| {
+                        window.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                position,
+                                button,
+                                click_count: 2,
+                                ..Default::default()
+                            }),
+                            cx,
+                        )
+                    });
+                    // TestWindow stubs the native action, so check which
+                    // presses the titlebar consumes.
+                    assert_eq!(result.propagate, button != MouseButton::Left);
+                }
+            }
+            assert!(!cx.update(|window, _| window.is_fullscreen()));
+        }
     }
 
     #[cfg(target_os = "macos")]

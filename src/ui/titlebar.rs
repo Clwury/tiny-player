@@ -44,6 +44,17 @@ fn macos_titlebar(cx: &App, title: SharedString) -> impl IntoElement {
         .bg(theme.title_bar)
         .border_b_1()
         .border_color(theme.title_bar_border)
+        .on_mouse_down(MouseButton::Left, |event, window, cx| {
+            match event.click_count {
+                // Let AppKit track only drags that start on the titlebar.
+                1 => window.start_window_move(),
+                2 => {
+                    cx.stop_propagation();
+                    window.titlebar_double_click();
+                }
+                _ => {}
+            }
+        })
         .child(
             div()
                 .debug_selector(|| "macos-window-title".into())

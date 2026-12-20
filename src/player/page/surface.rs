@@ -2,7 +2,7 @@
 use super::*;
 
 fn can_drag_window_from_surface(window: &Window) -> bool {
-    // AppKit handles the titlebar, but dragging from the video still needs an explicit move.
+    // AppKit supports dragging from the video even with a native window frame.
     !window.is_fullscreen()
         && (cfg!(target_os = "macos") || !window_uses_system_decorations(window))
 }
