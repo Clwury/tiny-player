@@ -1,6 +1,12 @@
 //! Video surface input, drag capture and volume gestures.
 use super::*;
 
+fn can_drag_window_from_surface(window: &Window) -> bool {
+    // AppKit handles the titlebar, but dragging from the video still needs an explicit move.
+    !window.is_fullscreen()
+        && (cfg!(target_os = "macos") || !window_uses_system_decorations(window))
+}
+
 impl PlaybackPage {
     pub(super) fn handle_surface_left_mouse_down(
         &mut self,
@@ -12,14 +18,12 @@ impl PlaybackPage {
             cx.stop_propagation();
             return;
         }
-        self.presentation.window_drag = if event.click_count == 1
-            && !window.is_fullscreen()
-            && !window_uses_system_decorations(window)
-        {
-            WindowDragState::Pending
-        } else {
-            WindowDragState::Idle
-        };
+        self.presentation.window_drag =
+            if event.click_count == 1 && can_drag_window_from_surface(window) {
+                WindowDragState::Pending
+            } else {
+                WindowDragState::Idle
+            };
         // GPUI's Windows backend starts native moves from an unhandled
         // non-client press. Its start_window_move() implementation is a no-op.
         // Keep double clicks and menu dismissal in the player instead of
@@ -69,15 +73,12 @@ impl PlaybackPage {
         cx: &mut Context<Self>,
     ) {
         if !event.dragging()
-            || (window_uses_system_decorations(window)
-                && self.presentation.window_drag == WindowDragState::Pending)
+            || (self.presentation.window_drag == WindowDragState::Pending
+                && !can_drag_window_from_surface(window))
         {
             self.presentation.window_drag = WindowDragState::Idle;
-        }
-        if !cfg!(target_os = "windows")
+        } else if !cfg!(target_os = "windows")
             && self.presentation.window_drag == WindowDragState::Pending
-            && !window.is_fullscreen()
-            && event.dragging()
             && self.session.timeline().progress_drag_position.is_none()
         {
             // The compositor may consume the release after taking the pointer.
