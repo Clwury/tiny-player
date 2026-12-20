@@ -18,10 +18,6 @@ pub(crate) fn prepare_server(
         });
     }
     let info = client.public_system_info(submission)?;
-    let icon_url = info
-        .server_name
-        .as_deref()
-        .and_then(|name| client.matched_icon_url(name));
     Ok(CachedServer {
         id: Uuid::new_v4().to_string(),
         endpoint: submission.endpoint.clone(),
@@ -30,7 +26,7 @@ pub(crate) fn prepare_server(
         user_id: None,
         server_id: info.id,
         server_name: info.server_name,
-        icon_url,
+        icon_url: None,
         icon_is_custom: false,
         access_token: None,
         item_counts: None,
@@ -68,13 +64,6 @@ pub(crate) fn authenticate_server(
     let server_name = server_name
         .or_else(|| info.as_ref().and_then(|info| info.server_name.clone()))
         .or_else(|| server.server_name.clone());
-    let icon_url = if server.icon_is_custom {
-        server.icon_url.clone()
-    } else {
-        server_name
-            .as_deref()
-            .and_then(|name| client.matched_icon_url(name))
-    };
 
     Ok(CachedServer {
         user_id: Some(user_id),
@@ -83,7 +72,6 @@ pub(crate) fn authenticate_server(
             .or_else(|| info.and_then(|info| info.id))
             .or_else(|| server.server_id.clone()),
         server_name,
-        icon_url,
         access_token: Some(session.access_token),
         ..server.clone()
     })
@@ -95,11 +83,9 @@ pub(crate) fn download_icon(
         Image = std::sync::Arc<gpui::RenderImage>,
     >,
     request: &super::IconRequest,
-) -> Result<()> {
-    images
-        .load(&crate::images::ServerIconRequest {
-            url: request.url.clone(),
-            load: crate::images::ServerIconLoad::Cached,
-        })
-        .map(|_| ())
+) -> Result<std::sync::Arc<gpui::RenderImage>> {
+    images.load(&crate::images::ServerIconRequest {
+        url: request.url.clone(),
+        load: crate::images::ServerIconLoad::Preview,
+    })
 }

@@ -9,7 +9,10 @@ use gpui::{AppContext as _, TestAppContext};
 
 use super::*;
 use crate::{
-    server::{CachedItemCounts, Protocol, ServerEndpoint},
+    server::{
+        CachedItemCounts, Protocol, ServerEndpoint,
+        icon::{TEST_ICONS, match_icon_url},
+    },
     storage::ServerCache,
     theme,
 };
@@ -78,6 +81,10 @@ fn auth_response(name: &str, token: &str) -> serde_json::Value {
     })
 }
 
+fn matching_icon(server: &CachedServer) -> Option<&'static str> {
+    match_icon_url(server.server_name.as_deref()?, &TEST_ICONS)
+}
+
 #[test]
 fn adding_matches_public_icons_and_editing_preserves_cached_data_without_requests() {
     let (submission, requests) = mock_server(vec![(
@@ -89,13 +96,7 @@ fn adding_matches_public_icons_and_editing_preserves_cached_data_without_request
     assert_eq!(added.server_name.as_deref(), Some("UHD"));
     assert!(added.user_id.is_none());
     assert!(added.access_token.is_none());
-    assert!(
-        added
-            .icon_url
-            .as_deref()
-            .unwrap()
-            .ends_with("/UHD-emby.png")
-    );
+    assert!(matching_icon(&added).unwrap().ends_with("/UHD-emby.png"));
 
     let authenticated = CachedServer {
         user_id: Some("user".into()),
@@ -148,8 +149,8 @@ fn adding_matches_an_attached_emby_suffix_from_public_server_info() {
         prepare_server(&EmbyClient::new("test".into()).unwrap(), &submission, None).unwrap();
     assert_eq!(server.server_name.as_deref(), Some("OkEmby"));
     assert_eq!(
-        server.icon_url.as_deref(),
-        Some("https://raw.githubusercontent.com/lige47/QuanX-icon-rule/main/icon/emby/Ok-emby.png")
+        matching_icon(&server),
+        Some("https://example.com/Ok-emby.png")
     );
     assert!(server.access_token.is_none());
     let requests = requests.join().unwrap();
@@ -170,7 +171,7 @@ fn missing_or_unmatched_public_names_use_the_default_icon_on_add() {
     let client = EmbyClient::new("test".into()).unwrap();
     for _ in 0..4 {
         let server = prepare_server(&client, &submission, None).unwrap();
-        assert!(server.icon_url.is_none());
+        assert!(matching_icon(&server).is_none());
         assert!(server.access_token.is_none());
     }
     for request in requests.join().unwrap() {
@@ -203,9 +204,7 @@ fn authenticating_refreshes_name_icon_and_token_and_preserves_identity() {
     assert_eq!(added.access_token.as_deref(), Some("first-token"));
     assert_eq!(added.server_name.as_deref(), Some("Alpha TV Emby"));
     assert!(
-        added
-            .icon_url
-            .as_deref()
+        matching_icon(&added)
             .unwrap()
             .ends_with("/AlphaTV-emby.png")
     );
@@ -227,7 +226,7 @@ fn authenticating_refreshes_name_icon_and_token_and_preserves_identity() {
     assert_eq!(edited.added_at_unix, added.added_at_unix);
     assert_eq!(edited.access_token.as_deref(), Some("edited-token"));
     assert_eq!(edited.server_name.as_deref(), Some("我的私人影院"));
-    assert!(edited.icon_url.is_none());
+    assert!(matching_icon(&edited).is_none());
     assert_eq!(edited.item_counts, added.item_counts);
 
     for (request, password) in requests
@@ -249,7 +248,7 @@ fn authenticating_and_editing_preserve_a_manually_selected_icon() {
     let (submission, requests) = mock_server(vec![(200, auth_response("UHD", "new-token"))]);
     let client = EmbyClient::new("test".into()).unwrap();
     let selected = CachedServer {
-        icon_url: Some(crate::server::icon::all_icons()[0].url.clone()),
+        icon_url: Some(TEST_ICONS[0].url.clone()),
         icon_is_custom: true,
         ..pending_server(&submission)
     };
@@ -282,13 +281,7 @@ fn missing_auth_server_name_uses_public_info_instead_of_session_id() {
     .unwrap();
     assert_eq!(server.server_name.as_deref(), Some("UHD"));
     assert_eq!(server.server_id.as_deref(), Some("remote-server"));
-    assert!(
-        server
-            .icon_url
-            .as_deref()
-            .unwrap()
-            .ends_with("/UHD-emby.png")
-    );
+    assert!(matching_icon(&server).unwrap().ends_with("/UHD-emby.png"));
     let requests = requests.join().unwrap();
     assert!(requests[0].starts_with("POST /emby/Users/AuthenticateByName "));
     assert!(requests[1].starts_with("GET /emby/System/Info/Public "));
@@ -313,9 +306,7 @@ fn authentication_keeps_cached_name_when_public_metadata_refresh_fails() {
         authenticate_server(&EmbyClient::new("test".into()).unwrap(), &server).unwrap();
     assert_eq!(authenticated.server_name.as_deref(), Some("UHD"));
     assert!(
-        authenticated
-            .icon_url
-            .as_deref()
+        matching_icon(&authenticated)
             .unwrap()
             .ends_with("/UHD-emby.png")
     );
@@ -343,9 +334,7 @@ fn entry_after_edit_refreshes_public_metadata_when_authentication_omits_the_name
     assert_eq!(authenticated.server_name.as_deref(), Some("Alpha TV"));
     assert_eq!(authenticated.server_id.as_deref(), Some("new-server"));
     assert!(
-        authenticated
-            .icon_url
-            .as_deref()
+        matching_icon(&authenticated)
             .unwrap()
             .ends_with("/AlphaTV-emby.png")
     );

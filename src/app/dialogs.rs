@@ -27,13 +27,18 @@ impl TinyApp {
 
     pub(super) fn close_add_server_dialog(
         &mut self,
-        _: &ClickEvent,
-        _: &mut Window,
+        previous_focus: &Option<gpui::FocusHandle>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.server_effects.save.cancel();
         self.server_feature.cancel_submission();
         self.add_server_dialog = None;
+        if let Some(focus) = previous_focus {
+            focus.focus(window, cx);
+        } else {
+            window.blur(cx);
+        }
         cx.notify();
     }
 

@@ -23,7 +23,6 @@ use crate::ui::{
 };
 
 const SERVER_DIALOG_ERROR_NOTIFICATION_KEY: &str = "server-dialog:error";
-const SERVER_DIALOG_NOTIFICATION_TOP_PX: f32 = 51.0;
 
 pub struct AddServerDialogState {
     controller: ServerFormController,
@@ -181,34 +180,23 @@ impl AddServerDialogState {
         &self,
         dialog: Entity<Self>,
         corners: gpui::Corners<gpui::Pixels>,
-        on_cancel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        focus: &gpui::FocusHandle,
+        on_cancel: impl Fn(&mut Window, &mut App) + 'static,
         on_submit: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         cx: &App,
     ) -> impl IntoElement {
         let theme = theme::get(cx);
         let view = self.controller.view();
         let on_cancel = Rc::new(on_cancel);
-        let on_close = on_cancel.clone();
 
-        div()
-            .absolute()
-            .top_0()
-            .right_0()
-            .bottom_0()
-            .left_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.overlay)
-            // Keep the modal layer from forwarding clicks or wheel events to
-            // the page underneath its transparent backdrop.
-            .occlude()
-            .cursor_default()
-            .rounded_tl(corners.top_left)
-            .rounded_tr(corners.top_right)
-            .rounded_bl(corners.bottom_left)
-            .rounded_br(corners.bottom_right)
-            .overflow_hidden()
+        let overlay = super::dialog_overlay(
+            "server-dialog-overlay",
+            corners,
+            focus,
+            on_cancel.clone(),
+            cx,
+        );
+        overlay
             .child(
                 div()
                     .debug_selector(|| "server-dialog".into())
@@ -226,7 +214,7 @@ impl AddServerDialogState {
                         view.title,
                         "close-server-dialog",
                         "关闭服务器对话框",
-                        move |event, window, cx| on_close(event, window, cx),
+                        on_cancel.clone(),
                         cx,
                     ))
                     .child(self.render_form(dialog.clone(), cx))
@@ -237,9 +225,7 @@ impl AddServerDialogState {
                             .gap_2()
                             .child(
                                 dialog_button("cancel-add-server", "取消", false, false, cx)
-                                    .on_click(move |event, window, cx| {
-                                        on_cancel(event, window, cx)
-                                    }),
+                                    .on_click(move |_, window, cx| on_cancel(window, cx)),
                             )
                             .child(
                                 dialog_button(
@@ -314,22 +300,20 @@ impl AddServerDialogState {
     }
 
     fn render_notification_layer(&self, dialog: Entity<Self>, cx: &App) -> impl IntoElement {
-        notification_layer()
-            .top(px(SERVER_DIALOG_NOTIFICATION_TOP_PX))
-            .children(self.notifications.iter().map(|entry| {
-                let id = entry.notification.id;
-                let dismiss_dialog = dialog.clone();
-                error_notification(
-                    id,
-                    entry.notification.message.clone(),
-                    move |_, _, cx| {
-                        dismiss_dialog.update(cx, |dialog, cx| {
-                            dialog.dismiss_notification(id, cx);
-                        });
-                    },
-                    cx,
-                )
-            }))
+        notification_layer().children(self.notifications.iter().map(|entry| {
+            let id = entry.notification.id;
+            let dismiss_dialog = dialog.clone();
+            error_notification(
+                id,
+                entry.notification.message.clone(),
+                move |_, _, cx| {
+                    dismiss_dialog.update(cx, |dialog, cx| {
+                        dialog.dismiss_notification(id, cx);
+                    });
+                },
+                cx,
+            )
+        }))
     }
 }
 
@@ -452,7 +436,7 @@ fn protocol_button(
         .on_click(move |_, _, cx| on_select(protocol, cx))
 }
 
-fn dialog_button(
+pub(super) fn dialog_button(
     id: &'static str,
     label: &'static str,
     primary: bool,

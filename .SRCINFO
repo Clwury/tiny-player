@@ -1,6 +1,6 @@
 pkgbase = tiny-player-git
 	pkgdesc = Native Emby desktop client with FFmpeg and Vulkan playback
-	pkgver = 0.1.8rc.6.r172.g5273ade
+	pkgver = 0.1.8rc.7.r194.g6503da1
 	pkgrel = 1
 	url = https://github.com/Clwury/tiny-player
 	arch = x86_64
@@ -27,7 +27,7 @@ pkgbase = tiny-player-git
 	depends = vulkan-icd-loader
 	depends = wayland
 	depends = libdrm
-	provides = tiny-player=0.1.8rc.6.r172.g5273ade
+	provides = tiny-player=0.1.8rc.7.r194.g6503da1
 	conflicts = tiny-player
 	options = !lto
 	source = tiny-player::git+https://github.com/Clwury/tiny-player.git

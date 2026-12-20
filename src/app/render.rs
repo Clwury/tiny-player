@@ -22,7 +22,7 @@ use super::{
 const SERVER_OVERLAY_PRIORITY: usize = 5;
 
 impl TinyApp {
-    fn render_content(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let close_menu = cx.listener(Self::close_server_menu);
         let home_page = match self.shell.page() {
             Page::Home(page) => Some(page.clone()),
@@ -72,6 +72,35 @@ impl TinyApp {
                         deferred(self.render_server_page_notification_layer(cx)).with_priority(4),
                     )
                 },
+            )
+            // Keep modal layout and hit testing inside the page below the titlebar.
+            .when_some(self.add_server_dialog.clone(), |this, dialog| {
+                // Take focus once per form, leaving focused editors alone on redraw.
+                let focus_state = window.use_keyed_state(
+                    ("server-dialog-focus", dialog.entity_id()),
+                    cx,
+                    |window, cx| {
+                        let previous = window.focused(cx);
+                        let focus = cx.focus_handle();
+                        focus.focus(window, cx);
+                        (focus, previous)
+                    },
+                );
+                let (focus, previous) = focus_state.read(cx).clone();
+                let close = cx.listener(Self::close_add_server_dialog);
+                let layer = dialog.read(cx).render_layer(
+                    dialog.clone(),
+                    window_corner_radii(window, cx),
+                    &focus,
+                    move |window, cx| close(&previous, window, cx),
+                    cx.listener(Self::submit_add_server_dialog),
+                    cx,
+                );
+                this.child(deferred(layer).with_priority(SERVER_OVERLAY_PRIORITY))
+            })
+            .when_some(
+                self.render_server_icon_picker(window, cx),
+                |this, picker| this.child(deferred(picker).with_priority(SERVER_OVERLAY_PRIORITY)),
             )
     }
 
@@ -146,54 +175,27 @@ impl Render for TinyApp {
         };
         let rounded_window = window_has_rounded_corners(window);
         let corners = window_corner_radii(window, cx);
-        let close_dialog = cx.listener(Self::close_add_server_dialog);
         let close_menu = cx.listener(Self::close_server_menu);
-        let submit_dialog = cx.listener(Self::submit_add_server_dialog);
-        let dialog = self.add_server_dialog.clone();
-        let icon_picker = self.render_server_icon_picker(window, cx);
-        let modal_open = dialog.is_some() || icon_picker.is_some();
+        let modal_open = self.add_server_dialog.is_some() || self.server_icon_picker.is_some();
 
         let content = div()
             .relative()
+            .flex()
+            .flex_col()
             .size_full()
             .when(rounded_window, |this| {
                 this.rounded_window_corners(corners).overflow_hidden()
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .size_full()
-                    .when(rounded_window, |this| {
-                        this.rounded_window_corners(corners).overflow_hidden()
-                    })
-                    .when_some(titlebar, |this, titlebar| {
-                        this.child(
-                            div()
-                                .flex_none()
-                                .on_mouse_down(MouseButton::Left, close_menu)
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(Self::close_server_menu),
-                                )
-                                .child(titlebar),
-                        )
-                    })
-                    .child(self.render_content(cx)),
-            )
-            .when_some(dialog, |this, dialog| {
-                let layer = dialog.read(cx).render_layer(
-                    dialog.clone(),
-                    corners,
-                    close_dialog,
-                    submit_dialog,
-                    cx,
-                );
-                this.child(deferred(layer).with_priority(SERVER_OVERLAY_PRIORITY))
+            .when_some(titlebar, |this, titlebar| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .on_mouse_down(MouseButton::Left, close_menu)
+                        .on_mouse_down(MouseButton::Right, cx.listener(Self::close_server_menu))
+                        .child(titlebar),
+                )
             })
-            .when_some(icon_picker, |this, picker| {
-                this.child(deferred(picker).with_priority(SERVER_OVERLAY_PRIORITY))
-            });
+            .child(self.render_content(window, cx));
 
         window_frame(content, frame_colors, !modal_open, window, cx)
     }

@@ -1,6 +1,6 @@
 [package]
 name = "tiny-player"
-version = "0.1.8-rc.6"
+version = "0.1.8-rc.7"
 edition = "2024"
 rust-version = "1.100"
 description = "Native Emby desktop client with FFmpeg and platform video rendering"

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     images::{ImageRepository, ServerIconLoad, ServerIconRequest},
-    server::icon::all_icons,
+    server::icon::TEST_ICONS,
 };
 use std::sync::Arc;
 
@@ -10,6 +10,8 @@ fn open(controller: &mut ServerController, id: &str) {
         controller.dispatch(ServerIntent::OpenIconPicker(id.into())),
         ServerCommand::PreviewChanged
     ));
+    let token = controller.begin_icon_catalog().unwrap();
+    assert!(controller.finish_icon_catalog(&token, Ok(TEST_ICONS.clone())));
 }
 
 fn select(controller: &mut ServerController, index: usize) -> IconRequest {
@@ -18,6 +20,61 @@ fn select(controller: &mut ServerController, index: usize) -> IconRequest {
         panic!("download expected")
     };
     *request
+}
+
+#[test]
+fn switching_catalogs_rejects_late_responses_and_filters_the_latest_results() {
+    let mut controller = controller();
+    open(&mut controller, "one");
+    let old_choice = select(&mut controller, 1);
+    let stale = controller.begin_icon_catalog().unwrap();
+    let current = controller.begin_icon_catalog().unwrap();
+    controller.dispatch(ServerIntent::SearchIcons(" custom ".into()));
+    assert!(matches!(
+        controller.finish_icon_download(&old_choice, || panic!("retired preview was cached")),
+        IconDownloadResult::Ignored
+    ));
+    assert!(matches!(
+        controller.dispatch(ServerIntent::SelectIcon(0)),
+        ServerCommand::Ignored
+    ));
+    assert!(!controller.finish_icon_catalog(&stale, Ok(TEST_ICONS.clone())));
+    let vm = controller.icon_picker().unwrap();
+    assert!(vm.loading && vm.icons.is_empty() && vm.matching_icons.is_empty());
+    let icons = crate::server::icon::parse_catalog(
+        br#"{"icons":[
+        {"name":"first","url":"https://example.com/one"},
+        {"name":"Custom","url":"https://example.com/two"}
+    ]}"#,
+    )
+    .unwrap();
+    assert!(controller.finish_icon_catalog(&current, Ok(icons)));
+    assert!(!controller.finish_icon_catalog(&stale, Err(anyhow::anyhow!("late"))));
+    let vm = controller.icon_picker().unwrap();
+    assert!(!vm.loading && vm.error.is_none());
+    assert_eq!(vm.matching_icons.as_ref(), &[1]);
+    assert_eq!(select(&mut controller, 1).url, "https://example.com/two");
+    let failed = controller.begin_icon_catalog().unwrap();
+    assert!(controller.finish_icon_catalog(&failed, Err(anyhow::anyhow!("offline"))));
+    let vm = controller.icon_picker().unwrap();
+    assert!(vm.icons.is_empty() && !vm.loading);
+    assert_eq!(vm.error, Some("offline"));
+}
+
+#[test]
+fn automatic_matches_require_the_current_name_and_preserve_manual_choices() {
+    let mut controller = controller();
+    let url = Some(TEST_ICONS[0].url.clone());
+    assert!(!controller.apply_icon_match("one", "old", url.clone()));
+    open(&mut controller, "one");
+    assert!(controller.apply_icon_match("one", "Cached name", url.clone()));
+    assert_eq!(
+        controller.icon_picker().unwrap().selected_url,
+        url.as_deref()
+    );
+    controller.catalog.servers[0].icon_is_custom = true;
+    assert!(!controller.apply_icon_match("one", "Cached name", None));
+    assert_eq!(controller.catalog.servers[0].icon_url, url);
 }
 
 #[test]
@@ -34,7 +91,7 @@ fn reopened_picker_and_retry_reject_old_success_and_failure() {
     let current = select(&mut controller, 1);
     for result in [Ok(()), Err(anyhow::anyhow!("late"))] {
         assert!(matches!(
-            controller.finish_icon_download(&old, result),
+            controller.finish_icon_download(&old, || result),
             IconDownloadResult::Ignored
         ));
     }
@@ -42,7 +99,7 @@ fn reopened_picker_and_retry_reject_old_success_and_failure() {
     assert_eq!(vm.pending_url, Some(current.url.as_str()));
     assert!(vm.error.is_none());
     assert!(matches!(
-        controller.finish_icon_download(&current, Err(anyhow::anyhow!("current"))),
+        controller.finish_icon_download(&current, || Err(anyhow::anyhow!("current"))),
         IconDownloadResult::Failed
     ));
     assert!(
@@ -55,15 +112,15 @@ fn reopened_picker_and_retry_reject_old_success_and_failure() {
     );
     let retry = select(&mut controller, 1);
     assert!(matches!(
-        controller.finish_icon_download(&current, Ok(())),
+        controller.finish_icon_download(&current, || Ok(())),
         IconDownloadResult::Ignored
     ));
     assert!(matches!(
-        controller.finish_icon_download(&retry, Ok(())),
+        controller.finish_icon_download(&retry, || Ok(())),
         IconDownloadResult::Save(_)
     ));
     assert!(matches!(
-        controller.finish_icon_download(&retry, Ok(())),
+        controller.finish_icon_download(&retry, || Ok(())),
         IconDownloadResult::Ignored
     ));
     assert!(!controller.finish_icon_save(&current, Ok(())));
@@ -101,12 +158,12 @@ fn icon_effect_and_save_failure_keep_original_then_merge_current_metadata_on_ret
     let request = select(&mut controller, 0);
     let result = effect::download_icon(&images, &request);
     assert!(matches!(
-        controller.finish_icon_download(&request, result),
+        controller.finish_icon_download(&request, || result.map(drop)),
         IconDownloadResult::Failed
     ));
     assert_eq!(
         *images.requests.lock().unwrap(),
-        [(request.url.clone(), ServerIconLoad::Cached)]
+        [(request.url.clone(), ServerIconLoad::Preview)]
     );
     assert!(controller.catalog.servers[0].icon_url.is_none());
     let images = FakeImages {
@@ -116,7 +173,7 @@ fn icon_effect_and_save_failure_keep_original_then_merge_current_metadata_on_ret
     let request = select(&mut controller, 1);
     let result = effect::download_icon(&images, &request);
     assert!(matches!(
-        controller.finish_icon_download(&request, result),
+        controller.finish_icon_download(&request, || result.map(drop)),
         IconDownloadResult::Save(_)
     ));
     assert!(controller.finish_icon_save(&request, Err(anyhow::anyhow!("save failed"))));
@@ -128,9 +185,9 @@ fn icon_effect_and_save_failure_keep_original_then_merge_current_metadata_on_ret
         movie_count: 7,
         series_count: 8,
     });
-    let IconDownloadResult::Save(server) =
-        controller.finish_icon_download(&request, effect::download_icon(&images, &request))
-    else {
+    let IconDownloadResult::Save(server) = controller.finish_icon_download(&request, || {
+        effect::download_icon(&images, &request).map(drop)
+    }) else {
         panic!("save expected")
     };
     assert_eq!(server.item_counts.as_ref().unwrap().series_count, 8);
@@ -161,7 +218,7 @@ fn deleted_or_reauthenticated_account_cannot_receive_downloaded_icon() {
             controller.catalog.servers[0].user_id = Some("changed".into());
         }
         assert!(matches!(
-            controller.finish_icon_download(&request, Err(anyhow::anyhow!("stale"))),
+            controller.finish_icon_download(&request, || Err(anyhow::anyhow!("stale"))),
             IconDownloadResult::Invalidated
         ));
         let vm = controller.icon_picker().unwrap();
@@ -188,7 +245,7 @@ fn icon_search_normalizes_once_and_reuses_results_until_query_changes() {
         controller.dispatch(ServerIntent::SelectServer("two".into())),
         ServerCommand::Ignored
     ));
-    let query = all_icons()[0].name.to_uppercase();
+    let query = TEST_ICONS[0].name.to_uppercase();
     controller.dispatch(ServerIntent::SearchIcons(format!("  {query}  ")));
     let vm = controller.icon_picker().unwrap();
     assert_eq!(vm.query, query.trim().to_lowercase());
@@ -208,6 +265,6 @@ fn icon_search_normalizes_once_and_reuses_results_until_query_changes() {
     assert!(controller.icon_picker().unwrap().query.is_empty());
     assert_eq!(
         controller.icon_picker().unwrap().matching_icons.len(),
-        all_icons().len()
+        TEST_ICONS.len()
     );
 }

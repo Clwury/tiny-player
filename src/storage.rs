@@ -24,6 +24,8 @@ pub struct ServerCache {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_start_server_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) icon_catalog_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) window: Option<WindowState>,
     /// Global playback tuning persisted alongside the server list. The
     /// `default` attribute keeps older cache files backward compatible.
@@ -60,6 +62,7 @@ impl ServerCache {
             device_id: Uuid::new_v4().to_string(),
             servers: Vec::new(),
             auto_start_server_id: None,
+            icon_catalog_url: None,
             window: None,
             playback: PlaybackCacheConfig::default(),
             color_theme: ColorTheme::default(),

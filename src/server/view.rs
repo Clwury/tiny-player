@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use super::feature::{ServerCardVm, ServerMenuVm};
-use crate::ui::radius;
+use crate::ui::{editor::Escape, radius};
 use crate::{
     emby::ItemCounts,
     theme,
@@ -38,12 +38,54 @@ pub(crate) enum ServerViewIntent {
 }
 
 pub(crate) type ServerViewListener = Rc<dyn Fn(ServerViewIntent, &mut Window, &mut App)>;
+type DialogDismiss = Rc<dyn Fn(&mut Window, &mut App)>;
+
+fn dialog_overlay(
+    id: &'static str,
+    corners: gpui::Corners<Pixels>,
+    focus: &FocusHandle,
+    on_dismiss: DialogDismiss,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(theme::get(cx).overlay)
+        .rounded_bl(corners.bottom_left)
+        .rounded_br(corners.bottom_right)
+        .overflow_hidden()
+        .occlude()
+        .cursor_default()
+        .track_focus(focus)
+        .on_key_down({
+            let on_dismiss = on_dismiss.clone();
+            move |event, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    on_dismiss(window, cx);
+                }
+            }
+        })
+        // Focused editors dispatch their own Escape action before key-down listeners.
+        .capture_action(move |_: &Escape, window, cx| {
+            cx.stop_propagation();
+            on_dismiss(window, cx);
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
+}
 
 fn dialog_header(
     title: &'static str,
     close_id: &'static str,
     close_label: &'static str,
-    on_close: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    on_close: DialogDismiss,
     cx: &App,
 ) -> impl IntoElement {
     let theme = theme::get(cx);
@@ -78,9 +120,9 @@ fn dialog_header(
                         .size(px(18.0))
                         .text_color(theme.foreground),
                 )
-                .on_click(move |event, window, cx| {
+                .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    on_close(event, window, cx);
+                    on_close(window, cx);
                 }),
         )
 }
@@ -235,6 +277,7 @@ pub(crate) fn add_server_card(cx: &App, on_intent: ServerViewListener) -> impl I
 
     div()
         .id("add-server-card")
+        .debug_selector(|| "add-server-card".into())
         .flex()
         .flex_none()
         .w(px(SERVER_CARD_WIDTH_PX))

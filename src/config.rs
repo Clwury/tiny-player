@@ -14,6 +14,7 @@ use tiny_playback::{PlaybackCacheConfig, PlaybackVolumeSettings};
 pub(crate) struct GlobalConfig {
     version: u32,
     pub(crate) device_id: String,
+    pub(crate) icon_catalog_url: Option<String>,
     window: Option<WindowState>,
     pub(crate) playback: PlaybackCacheConfig,
     pub(crate) color_theme: ColorTheme,
@@ -31,6 +32,7 @@ impl GlobalConfig {
         let ServerCache {
             version,
             device_id,
+            icon_catalog_url,
             window,
             playback,
             color_theme,
@@ -48,6 +50,7 @@ impl GlobalConfig {
             Self {
                 version,
                 device_id,
+                icon_catalog_url,
                 window,
                 playback,
                 color_theme,
@@ -70,6 +73,7 @@ impl GlobalConfig {
         ServerCache {
             version: self.version,
             device_id: self.device_id.clone(),
+            icon_catalog_url: self.icon_catalog_url.clone(),
             window: self.window.clone(),
             playback: self.playback.clone(),
             color_theme: self.color_theme,
@@ -106,6 +110,7 @@ mod tests {
     fn splitting_ownership_and_composing_snapshot_preserves_exact_json() {
         let mut cache = ServerCache::empty();
         cache.auto_start_server_id = Some("local".into());
+        cache.icon_catalog_url = Some("https://example.com/icons.json".into());
         cache.playback.cache_secs = 42.125;
         cache.playback_volume.level = 0.47;
         cache.playback_debug_log = true;

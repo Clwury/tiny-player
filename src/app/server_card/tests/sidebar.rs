@@ -307,6 +307,32 @@ fn pressing_the_more_button_does_not_start_a_row_drag(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn escape_returns_focus_to_search_after_opening_a_server_form_from_the_sidebar(
+    cx: &mut TestAppContext,
+) {
+    cx.update(crate::ui::editor::Editor::bind_keys);
+    let (app, cx) = sidebar_window(cx);
+    let home = home_id(&app, cx);
+    click_item(cx, "search-section");
+    let search = cx.update(|window, cx| window.focused(cx).unwrap());
+    for editing in [false, true] {
+        if editing {
+            open_sidebar_menu(cx, "sidebar-server-second", "sidebar-server-more-second");
+            click_item(cx, "server-context-menu-编辑");
+        } else {
+            click_item(cx, "sidebar-add-server");
+        }
+        assert!(cx.debug_bounds("server-dialog").is_some());
+        assert!(!cx.update(|window, _| search.is_focused(window)));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("server-dialog").is_none());
+        assert!(cx.update(|window, _| search.is_focused(window)));
+        assert_eq!(home_id(&app, cx), home);
+    }
+}
+
+#[gpui::test]
 fn adding_from_sidebar_keeps_home_and_appends_to_both_server_lists(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("servers.json");

@@ -63,6 +63,7 @@ struct ServerEffects {
     auth: crate::effects::EffectHandle<Task<()>>,
     save: crate::effects::EffectHandle<Task<()>>,
     icon: crate::effects::EffectHandle<Task<()>>,
+    icon_matches: HashMap<String, Task<()>>,
     counts: HashMap<String, crate::effects::EffectHandle<Task<()>>>,
 }
 

@@ -67,9 +67,6 @@ struct FakeGateway {
     fail_login: bool,
 }
 impl ServerGateway for FakeGateway {
-    fn matched_icon_url(&self, name: &str) -> Option<String> {
-        crate::server::icon::match_icon_url(name).map(str::to_owned)
-    }
     fn public_system_info(&self, _: &AddServerSubmission) -> Result<PublicSystemInfo> {
         self.calls.lock().unwrap().push("public");
         Ok(PublicSystemInfo {

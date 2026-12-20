@@ -297,6 +297,7 @@ fn every_entry_reauthenticates_and_edits_preserve_cache_until_the_next_login(
     });
     cx.run_until_parked();
     assert_eq!(mock.auth_count(), 0);
+    app.update(cx, |app, cx| app.flush_scheduled_cache_save(cx));
     let saved = storage::load_or_init_from(&path).unwrap();
     assert!(
         saved.servers[0]

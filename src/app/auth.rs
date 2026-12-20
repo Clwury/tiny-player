@@ -156,6 +156,7 @@ impl TinyApp {
         });
         match result {
             Ok(server) => {
+                self.match_server_icon(&server.id, cx);
                 self.refresh_saved_server_counts(&server.id, cx);
                 self.open_home_for_server(server, cx);
             }

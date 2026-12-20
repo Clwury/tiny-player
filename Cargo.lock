@@ -6136,7 +6136,7 @@ dependencies = [
 
 [[package]]
 name = "tiny-playback"
-version = "0.1.8-rc.6"
+version = "0.1.8-rc.7"
 dependencies = [
  "anyhow",
  "ash",
@@ -6159,7 +6159,7 @@ dependencies = [
 
 [[package]]
 name = "tiny-player"
-version = "0.1.8-rc.6"
+version = "0.1.8-rc.7"
 dependencies = [
  "anyhow",
  "ashpd 0.13.13",

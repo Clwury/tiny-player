@@ -105,6 +105,7 @@ impl TinyApp {
             persistence.save_settings_now(config.snapshot(catalog), adapter)
         }) {
             Ok(()) => {
+                self.server_effects.icon_matches.remove(&server.id);
                 self.retain_item_count_state();
                 self.clear_app_notifications();
                 self.sync_home_after_server_change(&server.id, cx);
@@ -137,8 +138,10 @@ impl TinyApp {
                 self.add_server_dialog = None;
                 self.cancel_server_selection(cx);
                 if editing {
+                    self.server_effects.icon_matches.remove(&id);
                     self.sync_home_after_server_change(&id, cx);
                 } else {
+                    self.match_server_icon(&id, cx);
                     self.sync_home_servers(cx);
                 }
             }

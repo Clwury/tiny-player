@@ -543,23 +543,79 @@ mod tests {
         }
     }
 
+    fn open_server_form(cx: &mut VisualTestContext, editing: bool) {
+        let opener = if editing {
+            let card = cx.debug_bounds("server-card-second").unwrap();
+            right_click(cx, card.center());
+            "server-context-menu-编辑"
+        } else {
+            "add-server-card"
+        };
+        let position = cx.debug_bounds(opener).unwrap().center();
+        cx.simulate_click(position, Modifiers::default());
+        cx.run_until_parked();
+    }
+
     #[gpui::test]
-    fn top_right_close_dismisses_add_and_edit_server_dialogs(cx: &mut TestAppContext) {
+    fn escape_cancels_add_and_edit_before_and_during_text_input(cx: &mut TestAppContext) {
+        cx.update(crate::ui::editor::Editor::bind_keys);
         let (app, cx) = servers_window(cx);
         cx.simulate_resize(size(px(900.0), px(680.0)));
         cx.run_until_parked();
 
         for editing in [false, true] {
-            if editing {
-                let card = cx.debug_bounds("server-card-second").unwrap();
-                right_click(cx, card.center());
-                let edit = cx.debug_bounds("server-context-menu-编辑").unwrap();
-                cx.simulate_click(edit.center(), Modifiers::default());
-            } else {
-                app.update(cx, |app, cx| app.show_add_server_dialog(cx));
+            for typing in [false, true] {
+                open_server_form(cx, editing);
+                let panel = cx.debug_bounds("server-dialog").unwrap();
+                if typing {
+                    let form = cx.update(|window, cx| window.focused(cx).unwrap());
+                    let input = cx.debug_bounds("editor-text").unwrap().center();
+                    assert!(panel.contains(&input));
+                    cx.simulate_click(input, Modifiers::default());
+                    cx.simulate_input("draft");
+                    cx.update(|window, cx| {
+                        assert!(form.contains_focused(window, cx));
+                        assert!(!form.is_focused(window));
+                    });
+                }
+                cx.simulate_keystrokes("escape");
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("server-dialog-overlay").is_none());
+                assert!(app.read_with(cx, |app, _| app.add_server_dialog.is_none()));
+                assert_order(&app, cx, &["first", "second"]);
             }
-            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn top_right_close_dismisses_add_and_edit_server_dialogs(cx: &mut TestAppContext) {
+        use gpui::{Decorations, Tiling, VisualContext as _};
+
+        let (app, cx) = servers_window(cx);
+        cx.simulate_window_decorations_change(
+            cx.window_handle(),
+            Decorations::Client {
+                tiling: Tiling::default(),
+            },
+        );
+        cx.simulate_resize(size(px(900.0), px(680.0)));
+        cx.run_until_parked();
+
+        for editing in [false, true] {
+            open_server_form(cx, editing);
+            let titlebar = cx
+                .debug_bounds("app-titlebar")
+                .or_else(|| cx.debug_bounds("macos-titlebar"))
+                .unwrap();
+            let overlay = cx.debug_bounds("server-dialog-overlay").unwrap();
+            assert_eq!(overlay.top(), titlebar.bottom());
             let panel = cx.debug_bounds("server-dialog").unwrap();
+            assert!((panel.center().y - overlay.center().y).abs() <= px(1.0));
+            cx.simulate_click(
+                overlay.origin + point(px(10.0), px(10.0)),
+                Modifiers::default(),
+            );
+            cx.run_until_parked();
             let close = cx.debug_bounds("close-server-dialog").unwrap();
             assert!(panel.contains(&close.center()));
             assert!(close.left() > panel.center().x && close.bottom() < panel.center().y);
