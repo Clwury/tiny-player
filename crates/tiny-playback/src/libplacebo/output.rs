@@ -48,6 +48,8 @@ pub(super) struct OutputPool {
     scaler: scaling::Controller,
     #[cfg(target_os = "linux")]
     cached: Vec<(RenderSize, Vec<Slot>)>,
+    #[cfg(target_os = "linux")]
+    retirement: linux::Retirement,
     key: Option<(u64, RenderSize)>,
     disabled: Option<u64>,
     #[cfg(target_os = "linux")]
@@ -63,6 +65,7 @@ impl OutputPool {
             self.resizing = false;
             self.scaler = scaling::Controller::default();
             self.cached.clear();
+            self.retirement = linux::Retirement::default();
         }
         self.slots.clear();
         #[cfg(target_os = "linux")]
@@ -78,16 +81,22 @@ impl OutputPool {
         if self.disabled == Some(epoch) {
             return false;
         }
-        // Retiring a slot drains producer commands. On exit the first request
-        // may already target a cached size, before we see a resize hint.
-        // Leases still gate reuse, including imports in progress.
+        // A size change on the same device must not drain unrelated work,
+        // including pending VA inputs. Leases still gate reuse on cache hits.
         #[cfg(target_os = "linux")]
-        if (self.resizing || resizing)
-            && let Some((current, previous)) = self.key
+        if let Some((current, previous)) = self.key
             && current == epoch
             && previous != size
         {
-            self.swap_size(previous, size);
+            if self.resizing || resizing {
+                self.swap_size(previous, size);
+            } else {
+                self.scaler = scaling::Controller::default();
+                self.retirement.enqueue(mem::take(&mut self.slots));
+                for (_, slots) in self.cached.drain(..) {
+                    self.retirement.enqueue(slots);
+                }
+            }
             self.key = Some((epoch, size));
         }
         if self.key != Some((epoch, size)) {
@@ -98,6 +107,7 @@ impl OutputPool {
         #[cfg(target_os = "linux")]
         {
             self.resizing = resizing;
+            self.retirement.poll();
         }
         true
     }
@@ -115,6 +125,7 @@ impl OutputPool {
             .unwrap_or_default();
         let old = std::mem::replace(&mut self.slots, next);
         if old.is_empty() || !fits_cache(old.iter().map(Slot::allocation_bytes)) {
+            self.retirement.enqueue(old);
             return;
         }
         self.cached.push((previous, old));
@@ -126,7 +137,7 @@ impl OutputPool {
                     .map(Slot::allocation_bytes),
             )
         {
-            self.cached.remove(0);
+            self.retirement.enqueue(self.cached.remove(0).1);
         }
     }
 }
@@ -259,7 +270,7 @@ impl LibplaceboToneMapper {
                 // Even a zero-timeout Vulkan poll can flush queued commands.
                 // Submit the output timeline signal before probing old inputs.
                 #[cfg(target_os = "linux")]
-                if submitted_input.is_some() || self.has_pending_inputs() {
+                if submitted_input.is_some() || !self.output.pending_inputs.is_empty() {
                     dmabuf::retire_inputs(&mut self.output.pending_inputs, submitted_input, timing);
                 }
                 timing.enter(Stage::Other);
@@ -285,13 +296,14 @@ impl LibplaceboToneMapper {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn has_pending_inputs(&self) -> bool {
-        !self.output.pending_inputs.is_empty()
+    pub(crate) fn has_pending_retirements(&self) -> bool {
+        !self.output.pending_inputs.is_empty() || !self.output.retirement.is_empty()
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn poll_inputs(&mut self, timing: &mut RenderTiming) {
-        if self.has_pending_inputs() {
+    pub(crate) fn poll_retirements(&mut self, timing: &mut RenderTiming) {
+        self.output.retirement.poll();
+        if !self.output.pending_inputs.is_empty() {
             dmabuf::retire_inputs(&mut self.output.pending_inputs, None, timing);
         }
     }

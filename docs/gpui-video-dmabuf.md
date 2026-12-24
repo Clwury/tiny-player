@@ -59,7 +59,7 @@ flowchart TB
 | --- | --- | --- |
 | 建池 | 设备标识、池代次、槽位、宽高、格式、modifier、逐行字节数、偏移、内存 FD 和信号量 FD | libplacebo 持有原始输出纹理。交给导入方的是具有明确所有权的 FD |
 | 每帧 | 会话代次、池代次、槽位、帧序号或 PTS、可读信号值，以及持有该帧的对象 | 页面引用仍存活时阻止引擎覆盖，逐帧无需发送 FD |
-| 退役 | 最后一次采样完成的信号值，或未展示帧的回收结果 | 最后一个场景释放引用且 GPU 使用结束后，才可回收或重建 |
+| 退役 | 无需再次向 GPUI 请求归还 | 引擎回收自己的信号量。GPUI 保留导出的纹理引用及其导入的信号量，直到场景和 GPU 读取结束 |
 
 引擎通过 `pl_tex_create` 创建可导出目标，设置 `renderable`、`sampleable` 和 `export_handle = PL_HANDLE_DMA_BUF`。读取 `shared_mem` 的实际布局，复制仍归 libplacebo 持有的内存 FD。通过 `pl_vulkan_sem_create` 导出对应的信号量 FD。
 
@@ -76,6 +76,10 @@ GPUI 的 Vulkan 适配层用 `texture_from_dmabuf_fd` 导入内存，用 `vkImpo
 | 3 | GPUI 等待 `2n+1`，执行获取屏障，从外部队列族转到图形队列族，布局转为 `SHADER_READ_ONLY_OPTIMAL` | GPUI 可采样 |
 | 4 | 通过 `PolychromeSprite` 采样视频，随后叠加字幕与控件 | GPUI 持有 |
 | 5 | 最后一次采样后执行释放屏障，恢复 `GENERAL` 和外部队列族，发出 `2n+2` | 可归还给引擎 |
+
+**换池回收**　同设备下普通改尺寸、单池超限或备用池淘汰时，引擎立即放下对应的纹理和目标引用，只把生产端信号量移入[回收队列](../crates/tiny-playback/src/libplacebo/output/linux/retirement.rs)。已交给 GPUI 的纹理由场景和队列完成回调继续保活。同设备改尺寸也保留独立的 VA 输入队列。
+
+最后一次成功的 `pl_vulkan_hold_ex` 在所有权屏障之后提交奇数信号，已包含此前的归还等待。引擎用[零超时 vkWaitSemaphores](https://docs.vulkan.org/refpages/latest/refpages/source/vkWaitSemaphores.html)检查这个值，确认生产端提交完成后才[销毁对应信号量](https://docs.vulkan.org/refpages/latest/refpages/source/vkDestroySemaphore.html)。每次准备输出池和空闲轮询时都检查全部待回收项，允许乱序完成。检查后最多保留 6 个信号量，超出时只等最早的超额项。退出或设备更换时等待剩余项。若写入中断、缺少查询入口或 Vulkan 查询报错，仍用 `pl_gpu_finish` 兜底。
 
 **首次导入**　每个新槽位首次使用时，[窗口适配器](../src/player/image_resources/dmabuf.rs) 调用 `begin_import` 导入两个 FD、提交获取屏障，并保存该次提交的 `SubmissionIndex`。渲染线程用零超时查询这次提交。只有 GPU 确认完成后，才用 [create_texture_from_hal](https://docs.rs/wgpu/31.0.1/wgpu/struct.Device.html#method.create_texture_from_hal) 登记 `RESOURCE` 状态和有效内容，检查图集代次并分配图块。GPUI 绘制时只接收已完成的图块。
 

@@ -54,6 +54,7 @@ fn profile_fullscreen_video_page() {
         .with_ansi(false)
         .with_env_filter(concat!(
             "tiny_playback::libplacebo::timing=debug,",
+            "tiny_playback::libplacebo::output::linux::retirement=debug,",
             "tiny_playback::libplacebo::scaling=debug,",
             "tiny_playback::video_presenter=debug,",
             "tiny_player::player::page::video_updates=debug,",

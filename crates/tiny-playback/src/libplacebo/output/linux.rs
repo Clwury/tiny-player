@@ -6,6 +6,10 @@ use anyhow::ensure;
 use super::*;
 use crate::{DmaBufDescriptor, DmaBufFrame, DmaBufOutput, DmaBufTarget};
 
+mod retirement;
+pub(super) use retirement::Retirement;
+use retirement::Timeline;
+
 // The Vulkan backend is thread safe. The context owns the FFmpeg device ref
 // used by the queue lock callbacks. Only the final drop destroys the wrapper.
 unsafe impl Send for VulkanContext {}
@@ -56,23 +60,10 @@ impl Drop for Export {
 
 pub(super) struct Slot {
     export: Arc<Export>,
-    semaphore: ffi::VkSemaphore,
+    // Close any untransferred FD before destroying the Vulkan semaphore.
     fd: Option<OwnedFd>,
     target: Option<Arc<dyn DmaBufTarget>>,
-    ready: u64,
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.fd.take();
-        unsafe {
-            let gpu = (*self.export.context.vulkan).gpu;
-            // A release wait can still be referenced by libplacebo commands.
-            // Drain on retirement, never on the normal reuse path.
-            ffi::pl_gpu_finish(gpu);
-            ffi::pl_vulkan_sem_destroy(gpu, &mut self.semaphore);
-        }
-    }
+    timeline: Timeline,
 }
 
 impl Slot {
@@ -146,28 +137,29 @@ impl Slot {
             }
             Ok(Self {
                 export,
-                semaphore,
                 fd: Some(OwnedFd::from_raw_fd(handle.fd)),
                 target: None,
-                ready: 0,
+                timeline: Timeline::new(mapper._context.clone(), semaphore),
             })
         }
     }
 
     pub(super) fn begin(&mut self, gpu: ffi::pl_gpu) -> Result<()> {
         if let Some(target) = &mut self.target {
-            let done = self.ready.checked_add(1).context("timeline overflow")?;
+            let done = self.timeline.next_value()?;
             // A stale render, a paused frame and replayed scenes all hold leases.
             // Exclusive access proves no future submit can read this content.
             Arc::get_mut(target)
                 .context("DMA-BUF still leased")?
                 .release(done)?;
+            // The previous handoff no longer proves this semaphore is idle.
+            self.timeline.value = done;
             let release = ffi::pl_vulkan_release_params {
                 tex: self.export.texture,
                 layout: GENERAL,
                 qf: EXTERNAL,
                 semaphore: ffi::pl_vulkan_sem {
-                    sem: self.semaphore,
+                    sem: self.timeline.handle,
                     value: done,
                 },
             };
@@ -183,19 +175,15 @@ impl Slot {
         output: &dyn DmaBufOutput,
         timing: &mut RenderTiming,
     ) -> Result<DmaBufFrame> {
-        self.ready = if self.ready == 0 {
-            1
-        } else {
-            self.ready.checked_add(2).context("timeline overflow")?
-        };
+        let ready = self.timeline.next_value()?;
         let hold = ffi::pl_vulkan_hold_params {
             tex: self.export.texture,
             layout: GENERAL,
             out_layout: ptr::null_mut(),
             qf: EXTERNAL,
             semaphore: ffi::pl_vulkan_sem {
-                sem: self.semaphore,
-                value: self.ready,
+                sem: self.timeline.handle,
+                value: ready,
             },
         };
         timing.enter(Stage::VulkanHold);
@@ -203,11 +191,13 @@ impl Slot {
             unsafe { ffi::pl_vulkan_hold_ex(gpu, &hold) },
             "DMA-BUF handoff failed"
         );
+        // Never wait for a signal that failed to submit.
+        self.timeline.value = ready;
         if let Some(target) = &mut self.target {
             timing.enter(Stage::OutputAcquire);
             Arc::get_mut(target)
                 .context("DMA-BUF still leased")?
-                .acquire(self.ready)?;
+                .acquire(ready)?;
             return Ok(DmaBufFrame {
                 target: target.clone(),
                 size,
@@ -238,7 +228,7 @@ impl Slot {
             timeline: self.fd.take().context("missing timeline FD")?,
             owner: self.export.clone(),
         };
-        let target = unsafe { output.import(desc, self.ready)? };
+        let target = unsafe { output.import(desc, ready)? };
         tracing::debug!(
             ?size,
             modifier = shared.drm_format_mod,

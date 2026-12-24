@@ -112,6 +112,52 @@ fn dma_buf_gpui_playback() {
 
 #[test]
 #[ignore = "requires Vulkan DMA-BUF support, ffmpeg and libx264"]
+fn dma_buf_eviction_keeps_an_old_scene_drawable_after_shutdown() {
+    let (mut cx, window, dest) = test_window(320., 192.);
+    let file = fixture();
+    let (mut backend, mut presenter) = load(&file);
+    let resizing = dest.clone().during_resize();
+    let mut original = None;
+    // Exceed the three spare pools, then replace the active pool without
+    // a resize hint. Never draw the first image until its producer is gone.
+    for i in 0..8 {
+        let size = RenderSize {
+            width: 320 - 10 * i,
+            height: 192 - 6 * i,
+        };
+        let destination = if i < 6 { &resizing } else { &dest };
+        // A second import at the previous size may already be in flight.
+        let image = (0..2)
+            .find_map(|_| {
+                let PresentedFrame::DmaBuf(frame) =
+                    next_frame(&mut backend, &mut presenter, destination, size)
+                else {
+                    panic!("unexpected readback at size {size:?}")
+                };
+                let image = image(frame).unwrap();
+                (image.size(0).width.0 == size.width as i32).then_some(image)
+            })
+            .expect("never received the new size");
+        if i == 0 {
+            original = Some(image);
+        }
+    }
+    assert_eq!(presenter.snapshot().output.bgra_bytes, 0);
+    drop(presenter);
+    drop(backend);
+    window
+        .update(&mut cx, |view, _, cx| {
+            view.frame = original;
+            cx.notify();
+        })
+        .unwrap();
+    cx.update_window(window.into(), |_, window, app| window.draw(app).clear(app))
+        .unwrap();
+    assert_colors(&cx.capture_screenshot(window.into()).unwrap());
+}
+
+#[test]
+#[ignore = "requires Vulkan DMA-BUF support, ffmpeg and libx264"]
 fn dma_buf_backpressure_and_import_failure_recover_without_losing_a_frame() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     // SAFETY: the rejecting sink never imports or accesses the descriptors.

@@ -81,6 +81,7 @@ fn main() {
         )
         .allowlist_function("pl_.*")
         .allowlist_type("pl_.*")
+        .allowlist_type("PFN_vkGetDeviceProcAddr|PFN_vkWaitSemaphores")
         .allowlist_var("pl_.*")
         .allowlist_var("PL_.*")
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
