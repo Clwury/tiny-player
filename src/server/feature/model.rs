@@ -49,9 +49,15 @@ pub(crate) enum ServerCommand {
     DownloadIcon(Box<super::icons::IconRequest>),
 }
 
+pub(crate) enum ServerLogin {
+    Reused,
+    SignedIn(Box<CachedServer>),
+}
+
 pub(crate) enum AuthResult {
     Ignored,
     Invalidated,
+    Reused(Box<CachedServer>),
     Ready(anyhow::Result<Box<CachedServer>>),
 }
 

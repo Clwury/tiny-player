@@ -61,6 +61,10 @@ pub struct TinyApp {
 #[derive(Default)]
 struct ServerEffects {
     auth: crate::effects::EffectHandle<Task<()>>,
+    session: crate::effects::EffectHandle<Task<()>>,
+    session_events: Option<async_channel::Receiver<crate::emby::SessionEvent>>,
+    pending_entry: Option<Box<auth::PendingEntry>>,
+    system_info: HashMap<String, Task<()>>,
     save: crate::effects::EffectHandle<Task<()>>,
     icon: crate::effects::EffectHandle<Task<()>>,
     icon_matches: HashMap<String, Task<()>>,

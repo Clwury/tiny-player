@@ -42,6 +42,12 @@ impl EmbyClient {
             .map_err(|error| anyhow!("连接 Emby 服务器失败：{}", error.without_url()))?;
 
         let status = response.status();
+        if matches!(
+            status,
+            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+        ) {
+            return Err(CredentialsRejected("Emby 登录被拒绝，请检查用户名和密码").into());
+        }
         let response_headers = include_secrets.then(|| format!("{:?}", response.headers()));
         let response_body = response.text().context("读取 Emby 认证响应失败")?;
         debug!(status = %status, "received Emby authentication response");

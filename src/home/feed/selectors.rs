@@ -4,6 +4,7 @@ use super::FeedController;
 
 /// Borrowed read model: selectors never clone the complete response per frame.
 pub(in crate::home) struct HomeFeedVm<'a> {
+    pub(in crate::home) both_failed: bool,
     pub(in crate::home) views: Option<&'a UserViews>,
     pub(in crate::home) resume: Option<&'a ResumeItems>,
     pub(in crate::home) show_views: bool,
@@ -37,6 +38,7 @@ impl FeedController {
         let views_have_items = views.is_some_and(|views| !views.items.is_empty());
         let show_resume = resume.is_some_and(|items| !items.items.is_empty());
         HomeFeedVm {
+            both_failed: state.user_views_failed.is_some() && state.resume_items_failed.is_some(),
             views,
             resume,
             show_views: home_data_section_is_visible(

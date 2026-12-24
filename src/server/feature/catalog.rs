@@ -17,6 +17,23 @@ pub fn upsert_server(cache: &mut ServerCatalog, mut server: CachedServer) -> Str
         .find(|existing| same_server(existing, &server))
     {
         server.id = existing.id.clone();
+        // A repeated add only fetched public information. Apply the same
+        // credential rules as an edit to the latest saved session.
+        if server.user_id.is_none() && server.access_token.is_none() {
+            server.added_at_unix = existing.added_at_unix;
+            let changed = matches!((&existing.server_id, &server.server_id), (Some(old), Some(new)) if old != new);
+            if !changed {
+                let updated = existing.clone().with_credentials((&server).into());
+                server = CachedServer {
+                    server_id: server.server_id.or(updated.server_id),
+                    server_name: server
+                        .server_name
+                        .filter(|name| !name.trim().is_empty())
+                        .or(updated.server_name),
+                    ..updated
+                };
+            }
+        }
         *existing = server;
         existing.id.clone()
     } else {

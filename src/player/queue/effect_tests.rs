@@ -28,13 +28,12 @@ impl PlaybackSourceGateway for FakeGateway {
     fn subtitle_tracks(
         &self,
         _: &crate::emby::MediaSource,
-        item: &str,
-        source: &str,
+        playback: &ResolvedPlayback,
     ) -> Vec<PlaybackTrack> {
         self.subtitles
             .lock()
             .unwrap()
-            .push((item.into(), source.into()));
+            .push((playback.item_id.clone(), playback.media_source_id.clone()));
         vec![
             PlaybackTrack::new(5, "English (ASS)", true)
                 .with_external_url(Some("https://example.invalid/new-subtitle".into())),

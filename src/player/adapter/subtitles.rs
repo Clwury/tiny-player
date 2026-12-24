@@ -41,12 +41,24 @@ fn playback_subtitle_external_url(
         .map(ToOwned::to_owned)
         .or_else(|| fallback_external_subtitle_delivery_url(stream, item_id, media_source_id))?;
     let mut url = crate::emby::playback::resolve_direct_stream_url(server, &delivery_url).ok()?;
-    if !url.query_pairs().any(|(name, _)| name == "api_key")
+    if url.origin() == server.endpoint.base_url().ok()?.origin()
         && let Some(access_token) = server
             .access_token
             .as_deref()
             .filter(|token| !token.is_empty())
     {
+        // DeliveryUrl may have been cached before PlaybackInfo renewed the token.
+        if url
+            .query_pairs()
+            .any(|(name, _)| name.eq_ignore_ascii_case("api_key"))
+        {
+            let params = url
+                .query_pairs()
+                .into_owned()
+                .filter(|(name, _)| !name.eq_ignore_ascii_case("api_key"))
+                .collect::<Vec<_>>();
+            url.query_pairs_mut().clear().extend_pairs(params);
+        }
         url.query_pairs_mut().append_pair("api_key", access_token);
     }
     Some(url.to_string())

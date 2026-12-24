@@ -28,11 +28,10 @@ impl HomeContent {
         }
         let selected = effect::selected_playback(
             detail.model,
-            gateway.as_ref(),
             PlaybackLanguagePreferences::get(cx),
             &detail_track_choices(detail.model, &self.current_server, cx),
         );
-        let command = match self.controller.begin_detail_playback(selected, identity) {
+        let mut command = match self.controller.begin_detail_playback(selected, identity) {
             Ok(Some(command)) => command,
             Ok(None) => return,
             Err(message) => {
@@ -50,7 +49,7 @@ impl HomeContent {
             .expect("started detail playback keeps its resources");
         detail.presentation.open_select = None;
         let work = cx.background_spawn(async move {
-            let result = effect::run_playback(gateway.as_ref(), &command);
+            let result = effect::run_playback(gateway.as_ref(), &mut command);
             (command, result)
         });
         let task = cx.spawn(async move |page, cx| {

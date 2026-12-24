@@ -25,6 +25,9 @@ impl HomePage {
         cx.subscribe(
             &home_content,
             |_: &mut HomePage, _, event, cx| match event {
+                HomeContentEvent::InitialFeed(result) => {
+                    cx.emit(HomeEvent::InitialFeed(result.clone()))
+                }
                 HomeContentEvent::TitleChanged => cx.emit(HomeEvent::TitleChanged),
                 HomeContentEvent::SearchHistoryChanged(history) => {
                     cx.emit(HomeEvent::SearchHistoryChanged(history.clone()))

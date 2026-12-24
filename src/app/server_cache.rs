@@ -72,14 +72,24 @@ impl TinyApp {
         });
     }
 
-    fn sync_home_after_server_change(&mut self, changed_id: &str, cx: &mut Context<Self>) {
-        // Editing can also merge a duplicate and remove the server backing Home.
-        if let AppRoute::Home(workspace) = self.shell.route()
-            && (workspace.local_server_id == changed_id
-                || self
-                    .server_feature
-                    .server(&workspace.local_server_id)
-                    .is_none())
+    fn active_home_server(&self) -> Option<&CachedServer> {
+        let AppRoute::Home(workspace) = self.shell.route() else {
+            return None;
+        };
+        self.server_feature.server(&workspace.local_server_id)
+    }
+
+    fn sync_home_after_server_change(
+        &mut self,
+        previous: Option<&CachedServer>,
+        cx: &mut Context<Self>,
+    ) {
+        // A merge can remove the active card. An unchanged save keeps its
+        // mounted Home and any in-flight token renewal.
+        if let Some(previous) = previous
+            && self
+                .active_home_server()
+                .is_none_or(|saved| !saved.same_account(previous))
         {
             self.show_servers_page_from_home(cx);
         } else {
@@ -98,6 +108,7 @@ impl TinyApp {
             cx.notify();
             return;
         };
+        let active = self.active_home_server().cloned();
         let adapter = self.persistence_adapter();
         let config = &self.cache;
         let persistence = &self.persistence;
@@ -106,9 +117,10 @@ impl TinyApp {
         }) {
             Ok(()) => {
                 self.server_effects.icon_matches.remove(&server.id);
+                self.server_effects.system_info.remove(&server.id);
                 self.retain_item_count_state();
                 self.clear_app_notifications();
-                self.sync_home_after_server_change(&server.id, cx);
+                self.sync_home_after_server_change(active.as_ref(), cx);
             }
             Err(error) => self.push_app_error_notification(format!("删除服务器失败：{error}"), cx),
         }
@@ -122,6 +134,7 @@ impl TinyApp {
         cx: &mut Context<Self>,
     ) {
         let editing = dialog.read(cx).edit_server_id().is_some();
+        let active = self.active_home_server().cloned();
         let result = result.and_then(|server| {
             let server = if editing {
                 self.server_feature.merge_edited_server(server)?
@@ -137,13 +150,13 @@ impl TinyApp {
                 self.clear_server_notifications();
                 self.add_server_dialog = None;
                 self.cancel_server_selection(cx);
-                if editing {
-                    self.server_effects.icon_matches.remove(&id);
-                    self.sync_home_after_server_change(&id, cx);
-                } else {
+                self.server_effects.system_info.remove(&id);
+                self.server_effects.icon_matches.remove(&id);
+                let saved = self.server_feature.server(&id).expect("committed server");
+                if !editing && saved.icon_url.is_none() {
                     self.match_server_icon(&id, cx);
-                    self.sync_home_servers(cx);
                 }
+                self.sync_home_after_server_change(active.as_ref(), cx);
             }
             Err(error) => {
                 dialog.update(cx, |dialog, cx| {

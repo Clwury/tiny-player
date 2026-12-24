@@ -20,7 +20,6 @@ pub(crate) trait PlaybackSourceGateway: Send + Sync {
     fn subtitle_tracks(
         &self,
         source: &MediaSource,
-        item_id: &str,
-        media_source_id: &str,
+        playback: &ResolvedPlayback,
     ) -> Vec<PlaybackTrack>;
 }

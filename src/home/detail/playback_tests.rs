@@ -32,11 +32,11 @@ impl PlaybackSourceGateway for FakePlayback {
         }
         Ok(resolved())
     }
-    fn subtitle_tracks(&self, _: &MediaSource, item: &str, source: &str) -> Vec<PlaybackTrack> {
+    fn subtitle_tracks(&self, _: &MediaSource, playback: &ResolvedPlayback) -> Vec<PlaybackTrack> {
         self.track_calls
             .lock()
             .unwrap()
-            .push((item.into(), source.into()));
+            .push((playback.item_id.clone(), playback.media_source_id.clone()));
         Vec::new()
     }
 }
@@ -62,10 +62,9 @@ fn resolved() -> ResolvedPlayback {
         play_session_id: Some("session".into()),
     }
 }
-fn begin(controller: &mut DetailController, gateway: &FakePlayback) -> DetailPlaybackCommand {
+fn begin(controller: &mut DetailController) -> DetailPlaybackCommand {
     let selection = selected_playback(
         controller.view_model(),
-        gateway,
         Default::default(),
         &Default::default(),
     );
@@ -87,7 +86,7 @@ fn prepared_playback_keeps_grouped_ids_position_and_draft_until_success() {
         fail: true,
         ..Default::default()
     };
-    let command = begin(&mut controller, &gateway);
+    let mut command = begin(&mut controller);
     assert_eq!(command.selected.item_id, "physical");
     assert_eq!(command.selected.list_item_id, "list");
     assert_eq!(command.selected.queue.current().unwrap().item_id, "list");
@@ -98,19 +97,20 @@ fn prepared_playback_keeps_grouped_ids_position_and_draft_until_success() {
             .unwrap()
             .is_none()
     );
-    let response = run_playback(&gateway, &command);
+    let response = run_playback(&gateway, &mut command);
+    assert!(gateway.track_calls.lock().unwrap().is_empty());
     assert!(
         matches!(controller.complete_playback(command.clone(), response, &WorkspaceIdentity::default()), Some(DetailPlaybackUpdate::Failed(message)) if message == "获取播放地址失败：offline")
     );
     assert!(controller.view_model().pending_subtitle_choice().is_some());
     let gateway = FakePlayback::default();
-    let retry = begin(&mut controller, &gateway);
+    let mut retry = begin(&mut controller);
     assert!(
         controller
             .complete_playback(command, Ok(resolved()), &WorkspaceIdentity::default())
             .is_none()
     );
-    let response = run_playback(&gateway, &retry);
+    let response = run_playback(&gateway, &mut retry);
     let Some(DetailPlaybackUpdate::Open { selected, playback }) =
         controller.complete_playback(retry.clone(), response, &WorkspaceIdentity::default())
     else {
@@ -128,7 +128,7 @@ fn prepared_playback_keeps_grouped_ids_position_and_draft_until_success() {
     );
     assert_eq!(
         *gateway.track_calls.lock().unwrap(),
-        [("physical".into(), "source".into())]
+        [("resolved".into(), "resolved-source".into())]
     );
     assert!(
         controller
@@ -150,8 +150,7 @@ fn source_round_trip_navigation_and_workspace_changes_reject_old_playback_result
         ..Default::default()
     };
     let mut controller = movie();
-    let gateway = FakePlayback::default();
-    let old = begin(&mut controller, &gateway);
+    let old = begin(&mut controller);
     assert!(
         controller
             .complete_playback(old.clone(), Ok(resolved()), &foreign)
@@ -161,7 +160,7 @@ fn source_round_trip_navigation_and_workspace_changes_reject_old_playback_result
     let update = controller.dispatch(DetailIntent::MediaSource(1)).unwrap();
     assert!(update.playback_cancelled);
     controller.dispatch(DetailIntent::MediaSource(0)).unwrap();
-    let current = begin(&mut controller, &gateway);
+    let current = begin(&mut controller);
     assert!(
         controller
             .complete_playback(old, Ok(resolved()), &identity)
@@ -178,7 +177,7 @@ fn source_round_trip_navigation_and_workspace_changes_reject_old_playback_result
     );
     controller.activate();
     assert_ne!(controller.activation(), activation.as_ref());
-    let restored = begin(&mut controller, &gateway);
+    let restored = begin(&mut controller);
     assert!(
         controller
             .complete_playback(current, Ok(resolved()), &identity)
@@ -197,7 +196,6 @@ fn missing_selection_reports_an_error_without_starting_io_or_consuming_a_draft()
     let gateway = FakePlayback::default();
     let selection = selected_playback(
         controller.view_model(),
-        &gateway,
         Default::default(),
         &Default::default(),
     );
@@ -207,4 +205,112 @@ fn missing_selection_reports_an_error_without_starting_io_or_consuming_a_draft()
     assert!(!controller.view_model().playback_loading);
     assert!(gateway.resolve_calls.lock().unwrap().is_empty());
     assert!(gateway.track_calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn playback_info_refresh_binds_the_new_token_to_video_and_selected_external_subtitles() {
+    use crate::{
+        emby::{
+            EmbyClient,
+            test_support::{auth_response, mock_server},
+        },
+        player::adapter::EmbyPlaybackGateway,
+    };
+    let (submission, requests) = mock_server(vec![
+        (401, json!({})),
+        (200, auth_response("UHD", "renewed")),
+        (
+            200,
+            json!({"MediaSources":[{
+                "Id":"resolved-source", "ItemId":"resolved-item",
+                "DirectStreamUrl":"/emby/Videos/resolved-item/stream"
+            }]}),
+        ),
+    ]);
+    let server = crate::server::CachedServer {
+        id: "local".into(),
+        endpoint: submission.endpoint,
+        username: submission.username,
+        password: submission.password,
+        server_id: Some("remote-server".into()),
+        user_id: Some("user-1".into()),
+        access_token: Some("expired".into()),
+        server_name: None,
+        icon_url: None,
+        icon_is_custom: false,
+        item_counts: None,
+        added_at_unix: 0,
+    };
+    let mut client = EmbyClient::new("test".into()).unwrap();
+    let _changes = client.start_session(&server, true);
+    let gateway = EmbyPlaybackGateway { client, server };
+    let mut controller = movie();
+    let source = &mut controller
+        .state
+        .item
+        .as_mut()
+        .unwrap()
+        .media_sources
+        .as_mut()
+        .unwrap()[0];
+    source.default_subtitle_stream_index = Some(7);
+    source.media_streams = Some(
+        serde_json::from_value(json!([
+            {"Type":"Subtitle", "Index":7, "IsExternal":true, "Codec":"ass"},
+            {"Type":"Subtitle", "Index":8, "IsExternal":true, "Codec":"srt",
+             "DeliveryUrl":"/Videos/subtitles.srt?foo=1&api_key=expired"},
+            {"Type":"Subtitle", "Index":9, "IsExternal":true, "Codec":"srt",
+             "DeliveryUrl":"https://cdn.example.org/subtitles.srt?signature=signed"}
+        ]))
+        .unwrap(),
+    );
+    let mut command = begin(&mut controller);
+    assert_eq!(
+        command.selected.selected_tracks.subtitle_stream_index,
+        Some(7)
+    );
+    assert!(
+        command
+            .selected
+            .selected_tracks
+            .subtitle_external_url
+            .is_none()
+    );
+    let playback = run_playback(&gateway, &mut command).unwrap();
+    assert!(
+        playback
+            .http_headers
+            .contains(&("X-Emby-Token".into(), "renewed".into()))
+    );
+    let tracks = &command.selected.subtitle_tracks;
+    assert_eq!(
+        command.selected.selected_tracks.subtitle_external_url,
+        tracks[0].external_url
+    );
+    assert!(tracks[0].external_url.as_deref().unwrap().ends_with(
+        "/Videos/resolved-item/resolved-source/Subtitles/7/0/Stream.ass?api_key=renewed"
+    ));
+    assert!(
+        tracks[1]
+            .external_url
+            .as_deref()
+            .unwrap()
+            .ends_with("/Videos/subtitles.srt?foo=1&api_key=renewed")
+    );
+    assert_eq!(
+        tracks[2].external_url.as_deref(),
+        Some("https://cdn.example.org/subtitles.srt?signature=signed")
+    );
+    let requests = requests.join().unwrap();
+    assert!(
+        requests[0]
+            .to_ascii_lowercase()
+            .contains("x-emby-token: expired")
+    );
+    assert!(requests[1].starts_with("POST /emby/Users/AuthenticateByName "));
+    assert!(
+        requests[2]
+            .to_ascii_lowercase()
+            .contains("x-emby-token: renewed")
+    );
 }

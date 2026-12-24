@@ -70,20 +70,25 @@ fn sidebar_login_preserves_home_until_success_and_stays_on_home_on_failure(
     for success in [true, false] {
         let path = temp.path().join(format!("servers-{success}.json"));
         let (app, cx) = sidebar_window(cx);
-        app.update(cx, |app, _| app.cache_save_path = Some(path.clone()));
-        let (requested, token, original_home) = pause_sidebar_switch(&app, cx);
-        let result = if success {
-            Ok(CachedServer {
-                access_token: Some("new-token".into()),
-                ..requested.clone()
-            })
-        } else {
-            Err(anyhow::anyhow!("login rejected"))
-        };
-        app.update(cx, |app, cx| {
-            app.finish_select_server(requested, token, result, cx)
+        let (submission, requests) = crate::emby::test_support::mock_sign_in(success);
+        let original_home = app.update(cx, |app, cx| {
+            app.cache_save_path = Some(path.clone());
+            let original = app.shell.home().unwrap().entity_id();
+            let target = &mut app.server_feature.test_catalog_mut().servers[2];
+            target.endpoint = submission.endpoint;
+            let target = target.clone();
+            app.begin_select_server(&target, cx);
+            assert_eq!(app.shell.home().unwrap().entity_id(), original);
+            assert_eq!(
+                app.server_feature.selecting_server_id(),
+                Some(target.id.as_str())
+            );
+            original
         });
         cx.run_until_parked();
+        app.update(cx, |app, cx| app.flush_scheduled_cache_save(cx));
+        let requests = requests.join().unwrap();
+        assert!(requests[0].starts_with("POST /emby/Users/AuthenticateByName "));
         app.read_with(cx, |app, cx| {
             let Page::Home(home) = app.shell.page() else {
                 panic!("must stay on Home");
@@ -127,7 +132,7 @@ fn reselecting_the_same_server_rejects_the_cancelled_attempt(cx: &mut TestAppCon
         app.server_effects.auth.cancel();
         let current = app.server_feature.authentication_token().unwrap();
         assert_ne!(current, old);
-        app.finish_select_server(
+        app.finish_select_server_for_test(
             requested.clone(),
             old,
             Err(anyhow::anyhow!("old failure")),
@@ -138,7 +143,7 @@ fn reselecting_the_same_server_rejects_the_cancelled_attempt(cx: &mut TestAppCon
             Some(requested.id.as_str())
         );
         assert!(!app.has_app_notifications());
-        app.finish_select_server(
+        app.finish_select_server_for_test(
             requested,
             current,
             Err(anyhow::anyhow!("current failure")),
@@ -178,7 +183,7 @@ fn cancelling_or_replacing_sidebar_switch_ignores_its_late_response(cx: &mut Tes
         cx.run_until_parked();
         app.update(cx, |app, cx| {
             assert!(app.server_feature.selecting_server_id().is_none());
-            app.finish_select_server(
+            app.finish_select_server_for_test(
                 requested.clone(),
                 token,
                 Ok(CachedServer {
@@ -210,4 +215,34 @@ fn cancelling_or_replacing_sidebar_switch_ignores_its_late_response(cx: &mut Tes
                 .is_none()
         );
     }
+}
+
+#[gpui::test]
+fn leaving_a_cached_switch_cancels_counts_and_ignores_the_old_feed(cx: &mut TestAppContext) {
+    let (app, cx) = sidebar_window(cx);
+    app.update(cx, |app, cx| {
+        let target = app.server_feature.server("second").unwrap().clone();
+        app.begin_select_server(&target, cx);
+        let source = app.shell.home_token().unwrap();
+        assert!(app.server_feature.counts_loading(&target.id));
+        app.show_servers_page_from_home(cx);
+        assert!(!app.server_feature.counts_loading(&target.id));
+        assert!(app.server_effects.pending_entry.is_none());
+
+        app.begin_select_server(&target, cx);
+        app.dispatch_app_intent(
+            AppIntent::Home {
+                source,
+                event: HomeEvent::InitialFeed(Ok(())),
+            },
+            cx,
+        );
+        assert!(app.server_effects.pending_entry.is_some());
+    });
+    cx.run_until_parked();
+    app.read_with(cx, |app, _| {
+        assert!(matches!(app.shell.page(), Page::Servers));
+        assert!(app.has_server_page_notifications());
+        assert!(!app.server_feature.counts_loading("second"));
+    });
 }

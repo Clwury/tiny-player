@@ -70,19 +70,10 @@ fn playback_subtitle_tracks(
 #[cfg(test)]
 fn selected_playback(
     detail: DetailView<'_>,
-    server: &CachedServer,
     languages: PlaybackLanguagePreferences,
     saved: &SavedTrackChoices,
 ) -> Result<SelectedPlayback, String> {
-    effect::selected_playback(
-        detail.model,
-        &crate::player::adapter::EmbyPlaybackGateway {
-            client: crate::emby::EmbyClient::new("test".into()).unwrap(),
-            server: server.clone(),
-        },
-        languages,
-        saved,
-    )
+    effect::selected_playback(detail.model, languages, saved)
 }
 #[cfg(test)]
 fn playback_queue(

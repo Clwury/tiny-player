@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use super::{gateway::ServerGateway, *};
 use crate::{
     config::GlobalConfig,
-    emby::{AuthSession, ItemCounts, PublicSystemInfo},
+    emby::{AuthSession, ConfirmedLogin, ItemCounts, PublicSystemInfo},
     server::{AddServerSubmission, CachedServer},
     storage::ServerCache,
 };
@@ -20,6 +20,15 @@ fn server(id: &str, authenticated: bool) -> CachedServer {
         "server_name": "Cached name", "access_token": authenticated.then_some("token")
     }))
     .unwrap()
+}
+
+fn confirmed_login(token: &str) -> ConfirmedLogin {
+    ConfirmedLogin {
+        access_token: token.into(),
+        user_id: "user".into(),
+        server_id: Some("remote".into()),
+        server_name: None,
+    }
 }
 
 fn controller() -> ServerController {
@@ -121,28 +130,93 @@ fn selection_coalesces_and_cancelled_same_server_cannot_finish_new_attempt() {
 }
 
 #[test]
-fn every_entry_authenticates_even_with_a_complete_cached_session() {
+fn repeated_entries_reuse_valid_sessions_without_sending_passwords() {
     let mut controller = controller();
     let gateway = FakeGateway::default();
     for id in ["one", "one", "three", "one"] {
         controller.enter_workspace(None);
         let ServerCommand::Authenticate(request) = controller.select(id) else {
-            panic!("entry must refresh the cached login");
+            panic!("expected a selection request");
         };
         assert_eq!(request.server.access_token.as_deref(), Some("token"));
         let authenticated = effect::authenticate_server(&gateway, &request.server).unwrap();
-        assert_eq!(authenticated.access_token.as_deref(), Some("new-token"));
+        assert!(matches!(authenticated, ServerLogin::Reused));
         assert!(matches!(
             controller.finish_authentication(&request, Ok(authenticated)),
-            AuthResult::Ready(Ok(_))
+            AuthResult::Reused(_)
         ));
     }
-    assert_eq!(
-        *gateway.calls.lock().unwrap(),
-        [
-            "auth", "public", "auth", "public", "auth", "public", "auth", "public"
-        ]
+    assert!(gateway.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn incomplete_sessions_log_in_once_without_querying_public_metadata() {
+    let gateway = FakeGateway::default();
+    let mut saved = server("one", true);
+    for (user, token) in [
+        (None, Some("token")),
+        (Some(" "), Some("token")),
+        (Some("user"), Some(" ")),
+    ] {
+        gateway.calls.lock().unwrap().clear();
+        saved.user_id = user.map(str::to_string);
+        saved.access_token = token.map(str::to_string);
+        assert!(
+            matches!(effect::authenticate_server(&gateway, &saved).unwrap(), ServerLogin::SignedIn(server) if server.has_auth_session())
+        );
+        assert_eq!(*gateway.calls.lock().unwrap(), ["auth"]);
+    }
+}
+
+#[test]
+fn only_the_active_account_and_current_token_can_accept_a_refresh() {
+    let mut controller = controller();
+    let original = controller.server("one").unwrap().clone();
+    controller.enter_workspace(Some("one".into()));
+    assert!(
+        controller
+            .apply_confirmed_login(&original, confirmed_login("current"))
+            .is_some()
     );
+    assert!(
+        controller
+            .apply_confirmed_login(&original, confirmed_login("late"))
+            .is_none()
+    );
+    let current = controller.server("one").unwrap().clone();
+    assert_eq!(current.access_token.as_deref(), Some("current"));
+    controller.enter_workspace(Some("three".into()));
+    assert!(
+        controller
+            .apply_confirmed_login(&current, confirmed_login("retired"))
+            .is_none()
+    );
+    controller.enter_workspace(Some("one".into()));
+    controller.catalog.servers[0].password = "edited".into();
+    assert!(
+        controller
+            .apply_confirmed_login(&current, confirmed_login("wrong-credentials"))
+            .is_none()
+    );
+    assert_eq!(
+        controller.server("one").unwrap().access_token,
+        current.access_token
+    );
+}
+
+#[test]
+fn changing_the_endpoint_or_username_clears_the_saved_login_at_commit() {
+    let controller = controller();
+    let current = controller.server("one").unwrap();
+    let mut other_endpoint = current.clone();
+    other_endpoint.endpoint.address = "another.example".into();
+    let mut other_user = current.clone();
+    other_user.username = "different".into();
+    for edited in [other_endpoint, other_user] {
+        let merged = controller.merge_edited_server(edited).unwrap();
+        assert_eq!(merged.access_token, None);
+        assert_eq!(merged.user_id, None);
+    }
 }
 
 #[test]
@@ -153,8 +227,8 @@ fn authentication_effect_preserves_metadata_policy_and_credential_fence() {
         panic!("authentication required")
     };
     let result = effect::authenticate_server(&gateway, &request.server).unwrap();
-    assert_eq!(*gateway.calls.lock().unwrap(), ["auth", "public"]);
-    assert_eq!(result.server_name.as_deref(), Some("Fresh name"));
+    assert_eq!(*gateway.calls.lock().unwrap(), ["auth"]);
+    assert!(matches!(&result, ServerLogin::SignedIn(server) if server.server_name.is_none()));
     controller.catalog.servers[1].password = "changed".into();
     assert!(matches!(
         controller.finish_authentication(&request, Ok(result)),
@@ -167,15 +241,75 @@ fn authentication_effect_preserves_metadata_policy_and_credential_fence() {
         panic!("authentication required")
     };
     let result = effect::authenticate_server(&gateway, &request.server).unwrap();
-    assert_eq!(result.server_name.as_deref(), Some("Fresh name"));
-    assert_eq!(
-        *gateway.calls.lock().unwrap(),
-        ["auth", "public", "auth", "public"]
-    );
-    assert!(matches!(
-        controller.finish_authentication(&request, Ok(result)),
-        AuthResult::Ready(Ok(_))
-    ));
+    assert!(matches!(&result, ServerLogin::SignedIn(server) if server.server_name.is_none()));
+    assert_eq!(*gateway.calls.lock().unwrap(), ["auth", "auth"]);
+    controller.catalog.servers[1].server_name = Some("Newest name".into());
+    let AuthResult::Ready(Ok(server)) = controller.finish_authentication(&request, Ok(result))
+    else {
+        panic!("missing name should request background metadata");
+    };
+    assert!(server.server_name.is_none());
+    let saved = controller.server("two").unwrap();
+    assert_eq!(saved.server_name.as_deref(), Some("Newest name"));
+    assert!(saved.access_token.is_none());
+    controller.enter_workspace(Some("two".into()));
+    let saved = controller
+        .apply_confirmed_login(&request.server, confirmed_login("new-token"))
+        .unwrap();
+    assert_eq!(saved.server_name.as_deref(), Some("Newest name"));
+}
+
+#[test]
+fn changing_any_connection_or_login_field_defers_authentication_until_entry() {
+    let controller = controller();
+    let saved = controller.server("one").unwrap();
+    for field in [
+        "unchanged",
+        "protocol",
+        "address",
+        "port",
+        "path",
+        "username",
+        "password",
+    ] {
+        let gateway = FakeGateway::default();
+        let mut submission = AddServerSubmission::from(saved);
+        match field {
+            "unchanged" => {}
+            "protocol" => submission.endpoint.protocol = crate::server::Protocol::Http,
+            "address" => submission.endpoint.address = "other.example".into(),
+            "port" => submission.endpoint.port = 8443,
+            "path" => submission.endpoint.path = "/other".into(),
+            "username" => submission.username = "other".into(),
+            "password" => submission.password = "new-password".into(),
+            _ => unreachable!(),
+        }
+        let edited = effect::prepare_server(&gateway, &submission, Some(saved)).unwrap();
+        let merged = controller.merge_edited_server(edited).unwrap();
+        assert!(gateway.calls.lock().unwrap().is_empty());
+        if field == "unchanged" {
+            assert_eq!(&merged, saved);
+            assert!(matches!(
+                effect::authenticate_server(&gateway, &merged).unwrap(),
+                ServerLogin::Reused
+            ));
+            assert!(gateway.calls.lock().unwrap().is_empty());
+        } else {
+            assert!(
+                merged.access_token.is_none() && merged.user_id.is_none(),
+                "{field}"
+            );
+            assert_eq!(
+                merged.server_id.is_none(),
+                merged.endpoint != saved.endpoint
+            );
+            assert!(matches!(
+                effect::authenticate_server(&gateway, &merged).unwrap(),
+                ServerLogin::SignedIn(_)
+            ));
+            assert_eq!(*gateway.calls.lock().unwrap(), ["auth"]);
+        }
+    }
 }
 
 #[test]
@@ -203,6 +337,7 @@ fn edited_or_cancelled_submission_never_commits_a_late_result() {
     );
     assert_eq!(edited.id, "one");
     assert_eq!(edited.username, "edited");
+    assert!(!edited.has_auth_session());
     assert!(controller.finish_submission(&current));
     assert!(!controller.finish_submission(&current));
 }

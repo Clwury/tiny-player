@@ -239,8 +239,7 @@ impl crate::media::gateway::PlaybackSourceGateway for OfflineGateway {
     fn subtitle_tracks(
         &self,
         _: &crate::emby::MediaSource,
-        _: &str,
-        _: &str,
+        _: &crate::media::gateway::ResolvedPlayback,
     ) -> Vec<PlaybackTrack> {
         Vec::new()
     }

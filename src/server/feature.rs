@@ -15,6 +15,6 @@ pub(crate) use catalog::ServerCatalog;
 pub(crate) use controller::ServerController;
 pub(crate) use icons::{IconDownloadResult, IconPickerVm, IconRequest};
 pub(crate) use model::{
-    AuthRequest, AuthResult, CountRequest, CountResult, ServerCommand, ServerIntent,
+    AuthRequest, AuthResult, CountRequest, CountResult, ServerCommand, ServerIntent, ServerLogin,
 };
 pub(crate) use selectors::{ServerCardVm, ServerMenuVm};

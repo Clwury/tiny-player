@@ -1,16 +1,11 @@
-use std::{
-    io::{Read, Write},
-    net::{TcpListener, TcpStream},
-    thread,
-    time::Duration,
-};
-
+use crate::emby::test_support::{auth_response, mock_server};
 use gpui::{AppContext as _, TestAppContext};
 
 use super::*;
 use crate::{
+    emby::SessionEvent,
     server::{
-        CachedItemCounts, Protocol, ServerEndpoint,
+        CachedItemCounts, ServerEndpoint,
         icon::{TEST_ICONS, match_icon_url},
     },
     storage::ServerCache,
@@ -18,75 +13,14 @@ use crate::{
 };
 
 mod lifecycle;
-
-fn mock_server(
-    responses: Vec<(u16, serde_json::Value)>,
-) -> (AddServerSubmission, thread::JoinHandle<Vec<String>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let task = thread::spawn(move || {
-        responses.into_iter().map(|(status, body)| {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let request = read_request(&mut stream);
-            let body = body.to_string();
-            write!(stream, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-            request
-        }).collect()
-    });
-    (
-        AddServerSubmission {
-            endpoint: ServerEndpoint {
-                protocol: Protocol::Http,
-                address: "127.0.0.1".into(),
-                port,
-                path: String::new(),
-            },
-            username: "test-user".into(),
-            password: "test-password".into(),
-        },
-        task,
-    )
-}
-
-fn read_request(stream: &mut TcpStream) -> String {
-    let mut request = Vec::new();
-    loop {
-        let mut buffer = [0; 4096];
-        let read = stream.read(&mut buffer).unwrap();
-        assert!(read > 0);
-        request.extend_from_slice(&buffer[..read]);
-        if let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n") {
-            let headers = String::from_utf8_lossy(&request[..end]);
-            let body_len = headers
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().unwrap())
-                })
-                .unwrap_or(0);
-            if request.len() >= end + 4 + body_len {
-                break;
-            }
-        }
-    }
-    String::from_utf8(request).unwrap()
-}
-
-fn auth_response(name: &str, token: &str) -> serde_json::Value {
-    serde_json::json!({
-        "AccessToken": token, "ServerId": "remote-server",
-        "User": {"Id": "user-1", "ServerName": name}
-    })
-}
+mod session;
 
 fn matching_icon(server: &CachedServer) -> Option<&'static str> {
     match_icon_url(server.server_name.as_deref()?, &TEST_ICONS)
 }
 
 #[test]
-fn adding_matches_public_icons_and_editing_preserves_cached_data_without_requests() {
+fn editing_the_endpoint_or_account_keeps_display_data_and_drops_the_old_session() {
     let (submission, requests) = mock_server(vec![(
         200,
         serde_json::json!({"ServerName": "UHD", "Id": "server-id"}),
@@ -119,12 +53,12 @@ fn adding_matches_public_icons_and_editing_preserves_cached_data_without_request
     assert_eq!(edited.username, submission.username);
     assert_eq!(edited.password, submission.password);
     assert_eq!(edited.server_name, authenticated.server_name);
-    assert_eq!(edited.server_id, authenticated.server_id);
-    assert_eq!(edited.user_id, authenticated.user_id);
-    assert_eq!(edited.access_token, authenticated.access_token);
+    assert!(edited.server_id.is_none());
+    assert!(edited.user_id.is_none());
+    assert!(edited.access_token.is_none());
     assert_eq!(edited.icon_url, authenticated.icon_url);
     assert_eq!(edited.item_counts, authenticated.item_counts);
-    assert!(edited.has_auth_session());
+    assert!(!edited.has_auth_session());
     let requests = requests.join().unwrap();
     assert_eq!(requests.len(), 1);
     for request in requests {
@@ -192,6 +126,15 @@ fn pending_server(submission: &AddServerSubmission) -> CachedServer {
     }
 }
 
+fn login_with_password(client: &EmbyClient, server: &CachedServer) -> CachedServer {
+    let crate::server::feature::ServerLogin::SignedIn(server) =
+        authenticate_server(client, server).unwrap()
+    else {
+        panic!("expected password login");
+    };
+    *server
+}
+
 #[test]
 fn authenticating_refreshes_name_icon_and_token_and_preserves_identity() {
     let (mut submission, requests) = mock_server(vec![
@@ -199,7 +142,7 @@ fn authenticating_refreshes_name_icon_and_token_and_preserves_identity() {
         (200, auth_response("我的私人影院", "edited-token")),
     ]);
     let client = EmbyClient::new("test-device".into()).unwrap();
-    let mut added = authenticate_server(&client, &pending_server(&submission)).unwrap();
+    let mut added = login_with_password(&client, &pending_server(&submission));
     assert_eq!(added.user_id.as_deref(), Some("user-1"));
     assert_eq!(added.access_token.as_deref(), Some("first-token"));
     assert_eq!(added.server_name.as_deref(), Some("Alpha TV Emby"));
@@ -214,14 +157,14 @@ fn authenticating_refreshes_name_icon_and_token_and_preserves_identity() {
         series_count: 20,
     });
     submission.password = "edited-password".into();
-    let edited = authenticate_server(
+    let edited = login_with_password(
         &client,
         &CachedServer {
             password: submission.password.clone(),
+            access_token: None,
             ..added.clone()
         },
-    )
-    .unwrap();
+    );
     assert_eq!(edited.id, added.id);
     assert_eq!(edited.added_at_unix, added.added_at_unix);
     assert_eq!(edited.access_token.as_deref(), Some("edited-token"));
@@ -229,12 +172,12 @@ fn authenticating_refreshes_name_icon_and_token_and_preserves_identity() {
     assert!(matching_icon(&edited).is_none());
     assert_eq!(edited.item_counts, added.item_counts);
 
-    for (request, password) in requests
-        .join()
-        .unwrap()
-        .iter()
-        .zip(["test-password", "edited-password"])
-    {
+    let requests = requests.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    for (request, password) in [
+        (&requests[0], "test-password"),
+        (&requests[1], "edited-password"),
+    ] {
         assert!(request.starts_with("POST /emby/Users/AuthenticateByName HTTP/1.1\r\n"));
         let body: serde_json::Value =
             serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
@@ -255,7 +198,7 @@ fn authenticating_and_editing_preserve_a_manually_selected_icon() {
     let edited = prepare_server(&client, &submission, Some(&selected)).unwrap();
     assert!(edited.icon_is_custom);
     assert_eq!(edited.icon_url, selected.icon_url);
-    let authenticated = authenticate_server(&client, &edited).unwrap();
+    let authenticated = login_with_password(&client, &edited);
     assert_eq!(authenticated.server_name.as_deref(), Some("UHD"));
     assert_eq!(authenticated.icon_url, selected.icon_url);
     assert!(authenticated.icon_is_custom);
@@ -263,85 +206,18 @@ fn authenticating_and_editing_preserve_a_manually_selected_icon() {
 }
 
 #[test]
-fn missing_auth_server_name_uses_public_info_instead_of_session_id() {
-    let (submission, requests) = mock_server(vec![
-        (
-            200,
-            serde_json::json!({"AccessToken": "token", "SessionInfo": {"Id": "session-not-a-name", "UserId": "user-1"}}),
-        ),
-        (
-            200,
-            serde_json::json!({"ServerName": "UHD", "Id": "remote-server"}),
-        ),
-    ]);
-    let server = authenticate_server(
+fn missing_auth_server_name_does_not_block_sign_in_on_a_public_info_request() {
+    let (submission, requests) = mock_server(vec![(
+        200,
+        serde_json::json!({"AccessToken": "token", "SessionInfo": {"Id": "session-not-a-name", "UserId": "user-1"}}),
+    )]);
+    let server = login_with_password(
         &EmbyClient::new("test".into()).unwrap(),
         &pending_server(&submission),
-    )
-    .unwrap();
-    assert_eq!(server.server_name.as_deref(), Some("UHD"));
-    assert_eq!(server.server_id.as_deref(), Some("remote-server"));
-    assert!(matching_icon(&server).unwrap().ends_with("/UHD-emby.png"));
-    let requests = requests.join().unwrap();
-    assert!(requests[0].starts_with("POST /emby/Users/AuthenticateByName "));
-    assert!(requests[1].starts_with("GET /emby/System/Info/Public "));
-}
-
-#[test]
-fn authentication_keeps_cached_name_when_public_metadata_refresh_fails() {
-    let (submission, requests) = mock_server(vec![
-        (
-            200,
-            serde_json::json!({
-                "AccessToken": "token", "SessionInfo": {"Id": "session-not-a-name", "UserId": "user-1"}
-            }),
-        ),
-        (503, serde_json::json!({"Message": "Unavailable"})),
-    ]);
-    let server = CachedServer {
-        server_name: Some("UHD".into()),
-        ..pending_server(&submission)
-    };
-    let authenticated =
-        authenticate_server(&EmbyClient::new("test".into()).unwrap(), &server).unwrap();
-    assert_eq!(authenticated.server_name.as_deref(), Some("UHD"));
-    assert!(
-        matching_icon(&authenticated)
-            .unwrap()
-            .ends_with("/UHD-emby.png")
     );
-    assert_eq!(requests.join().unwrap().len(), 2);
-}
-
-#[test]
-fn entry_after_edit_refreshes_public_metadata_when_authentication_omits_the_name() {
-    let (submission, requests) = mock_server(vec![
-        (
-            200,
-            serde_json::json!({"AccessToken": "new-token", "User": {"Id": "new-user"}}),
-        ),
-        (
-            200,
-            serde_json::json!({"ServerName": "Alpha TV", "Id": "new-server"}),
-        ),
-    ]);
-    let server = CachedServer {
-        server_name: Some("Old server".into()),
-        ..pending_server(&submission)
-    };
-    let authenticated =
-        authenticate_server(&EmbyClient::new("test".into()).unwrap(), &server).unwrap();
-    assert_eq!(authenticated.server_name.as_deref(), Some("Alpha TV"));
-    assert_eq!(authenticated.server_id.as_deref(), Some("new-server"));
-    assert!(
-        matching_icon(&authenticated)
-            .unwrap()
-            .ends_with("/AlphaTV-emby.png")
-    );
-    let requests = requests.join().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert!(requests[0].starts_with("POST /emby/Users/AuthenticateByName "));
-    assert!(requests[1].starts_with("GET /emby/System/Info/Public "));
+    assert_eq!(server.user_id.as_deref(), Some("user-1"));
+    assert!(server.server_name.is_none());
+    assert!(requests.join().unwrap()[0].starts_with("POST /emby/Users/AuthenticateByName "));
 }
 
 #[test]
@@ -426,7 +302,9 @@ fn saves_auth_and_icon_preserves_latest_settings_and_rolls_back_failed_edits(
 }
 
 #[gpui::test]
-fn editing_preserves_cache_updates_received_while_the_dialog_was_open(cx: &mut TestAppContext) {
+fn a_password_change_drops_the_login_but_keeps_counts_updated_during_the_edit(
+    cx: &mut TestAppContext,
+) {
     cx.update(theme::init);
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("servers.json");
@@ -463,12 +341,8 @@ fn editing_preserves_cache_updates_received_while_the_dialog_was_open(cx: &mut T
             app.server_feature.catalog().servers[0].password,
             "edited-password"
         );
-        assert_eq!(
-            app.server_feature.catalog().servers[0]
-                .access_token
-                .as_deref(),
-            Some("saved-token")
-        );
+        let saved = &app.server_feature.catalog().servers[0];
+        assert!(saved.access_token.is_none() && saved.user_id.is_none());
         assert_eq!(
             app.server_feature.catalog().servers[0].item_counts.as_ref(),
             Some(&counts)
@@ -479,8 +353,8 @@ fn editing_preserves_cache_updates_received_while_the_dialog_was_open(cx: &mut T
             123
         );
         assert_eq!(
-            storage::load_or_init_from(&path).unwrap().servers[0].item_counts,
-            Some(counts)
+            &storage::load_or_init_from(&path).unwrap().servers[0],
+            saved
         );
     });
 }
@@ -579,6 +453,7 @@ fn duplicate_edit_overwrites_saved_card_and_rolls_back_on_save_failure(cx: &mut 
         assert_eq!(saved.servers.len(), 1);
         assert_eq!(saved.servers[0].id, "second");
         assert_eq!(saved.servers[0].password, "edited-password");
+        assert!(saved.servers[0].access_token.is_none() && saved.servers[0].user_id.is_none());
         assert_eq!(saved.servers[0].server_name, saved_server().server_name);
         assert_eq!(saved.servers[0].icon_url, saved_server().icon_url);
         assert!(!saved.servers[0].icon_is_custom);
@@ -645,6 +520,7 @@ fn duplicate_edit_uses_latest_destination_metadata_including_custom_or_default_i
             ] {
                 assert_eq!(servers.len(), 1);
                 assert_eq!(servers[0].id, "edited");
+                assert!(servers[0].access_token.is_none() && servers[0].user_id.is_none());
                 assert_eq!(servers[0].server_name.as_deref(), name);
                 assert_eq!(servers[0].icon_url.as_deref(), icon);
                 assert_eq!(servers[0].icon_is_custom, custom);

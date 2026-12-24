@@ -66,7 +66,6 @@ fn selection(page: &HomeContent, cx: &gpui::App) -> SelectedPlayback {
     let detail = page.detail_view().unwrap();
     selected_playback(
         detail,
-        &page.current_server,
         Default::default(),
         &detail_track_choices(detail.model, &page.current_server, cx),
     )
@@ -121,8 +120,7 @@ fn saved_probed_subtitle_overrides_emby_default_in_detail_and_playback(cx: &mut 
                 .selected_subtitle_index(TrackLanguage::Default, restored.subtitle.as_ref()),
             Some(0),
         );
-        let playback =
-            selected_playback(detail.view(), &server(), Default::default(), &restored).unwrap();
+        let playback = selected_playback(detail.view(), Default::default(), &restored).unwrap();
         assert_eq!(playback.selected_tracks.subtitle_stream_index, Some(2));
         assert!(!playback.remember_subtitle_on_start);
         assert_eq!(detail.selected_track_choices(&server(), cx), saved);

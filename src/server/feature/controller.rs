@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     effects::{RequestScope, RequestSlot},
-    emby::ItemCounts,
+    emby::{ConfirmedLogin, ItemCounts},
     server::{CachedItemCounts, CachedServer},
 };
 use anyhow::{Result, anyhow};
@@ -22,7 +22,7 @@ pub(crate) struct ServerController {
     pub(super) selection: SelectionState,
     pub(super) selected: Option<String>,
     pub(super) reorder: Option<ReorderState>,
-    count_requests: HashMap<String, RequestSlot>,
+    count_requests: HashMap<String, (RequestSlot, Option<String>)>,
     save_request: Option<RequestSlot>,
     pub(super) icon_picker: Option<super::icons::IconPickerState>,
     pub(super) menu_server_id: Option<String>,
@@ -169,7 +169,7 @@ impl ServerController {
     pub(crate) fn finish_authentication(
         &mut self,
         request: &AuthRequest,
-        result: Result<CachedServer>,
+        result: Result<ServerLogin>,
     ) -> AuthResult {
         let SelectionState::Authenticating { server_id, slot } = &mut self.selection else {
             return AuthResult::Ignored;
@@ -177,22 +177,87 @@ impl ServerController {
         if server_id != &request.server.id || !request.token.is_current(slot) {
             return AuthResult::Ignored;
         }
-        let valid = self.catalog.servers.iter().any(|current| {
-            current.id == request.server.id
+        let current = self.catalog.servers.iter().find(|current| {
+            current.same_account(&request.server)
+                && current.access_token == request.server.access_token
                 && request.token.is_for(&current.workspace_identity())
-                && same_credentials(current, &request.server)
         });
         slot.commit(&request.token);
-        self.selection = if result.is_err() && valid {
+        self.selection = if result.is_err() && current.is_some() {
             SelectionState::Failed
         } else {
             SelectionState::Idle
         };
-        if valid {
-            AuthResult::Ready(result.map(Box::new))
-        } else {
-            AuthResult::Invalidated
+        let Some(current) = current else {
+            return AuthResult::Invalidated;
+        };
+        match result {
+            Ok(ServerLogin::Reused) => AuthResult::Reused(Box::new(current.clone())),
+            // Keep the catalog (and every settings snapshot) unchanged until
+            // an authenticated response confirms the newly issued token.
+            Ok(ServerLogin::SignedIn(server)) => AuthResult::Ready(Ok(server)),
+            Err(error) => AuthResult::Ready(Err(error)),
         }
+    }
+
+    pub(crate) fn apply_confirmed_login(
+        &mut self,
+        expected: &CachedServer,
+        login: ConfirmedLogin,
+    ) -> Option<CachedServer> {
+        if self.selected.as_deref() != Some(&expected.id) {
+            return None;
+        }
+        let current = self.catalog.servers.iter_mut().find(|server| {
+            server.same_credentials_and_user(expected)
+                && server.access_token == expected.access_token
+                && (server.server_id == expected.server_id
+                    || (expected.server_id.is_none() && server.server_id == login.server_id))
+        })?;
+        if current.has_auth_session()
+            && (current.user_id.as_ref() != Some(&login.user_id)
+                || matches!((&current.server_id, &login.server_id), (Some(old), Some(new)) if old != new))
+        {
+            return None;
+        }
+        current.user_id = Some(login.user_id);
+        current.access_token = Some(login.access_token);
+        if let Some(id) = login.server_id {
+            current.server_id = Some(id);
+        }
+        if let Some(name) = login.server_name {
+            current.server_name = Some(name);
+        }
+        Some(current.clone())
+    }
+
+    pub(crate) fn apply_system_info(
+        &mut self,
+        expected: &CachedServer,
+        info: crate::emby::PublicSystemInfo,
+    ) -> bool {
+        let Some(current) = self.catalog.servers.iter_mut().find(|server| {
+            server.same_account(expected)
+                && server.access_token == expected.access_token
+                && server.server_name == expected.server_name
+        }) else {
+            return false;
+        };
+        if matches!((&current.server_id, &info.id), (Some(old), Some(new)) if old != new) {
+            return false;
+        }
+        let mut changed = false;
+        if current.server_id.is_none()
+            && let Some(id) = info.id.filter(|id| !id.trim().is_empty())
+        {
+            current.server_id = Some(id);
+            changed = true;
+        }
+        if let Some(name) = info.server_name.filter(|name| !name.trim().is_empty()) {
+            current.server_name = Some(name);
+            changed = true;
+        }
+        changed
     }
 
     pub(crate) fn proposed_save(
@@ -268,14 +333,15 @@ impl ServerController {
             })
             .unwrap_or(current);
         Ok(CachedServer {
-            endpoint: server.endpoint,
-            username: server.username,
-            password: server.password,
-            server_id: display.server_id.clone(),
+            server_id: if display.endpoint == server.endpoint {
+                display.server_id.clone()
+            } else {
+                None
+            },
             server_name: display.server_name.clone(),
             icon_url: display.icon_url.clone(),
             icon_is_custom: display.icon_is_custom,
-            ..current.clone()
+            ..current.clone().with_credentials((&server).into())
         })
     }
 
@@ -290,6 +356,16 @@ impl ServerController {
         persist: impl FnOnce(&ServerCatalog) -> Result<()>,
     ) -> Result<()> {
         persist(&change.catalog)?;
+        for server in &change.catalog.servers {
+            if let Some(old) = self.server(&server.id)
+                && !old.same_account(server)
+            {
+                self.reset_counts(&server.id);
+                if server.item_counts.is_none() {
+                    self.counts.remove(&server.id);
+                }
+            }
+        }
         self.catalog = change.catalog;
         self.retain_counts();
         Ok(())
@@ -374,18 +450,21 @@ impl ServerController {
         self.count_requests.contains_key(id)
     }
     pub(crate) fn begin_counts(&mut self, id: &str) -> Option<CountRequest> {
-        if self.counts_loading(id)
+        let server = self.server(id)?.clone();
+        self.begin_session_counts(&server)
+    }
+
+    // Initial sign-in can fetch counts concurrently with Home before the
+    // token is eligible for the catalog. Delivery still checks the saved login.
+    pub(crate) fn begin_session_counts(&mut self, server: &CachedServer) -> Option<CountRequest> {
+        let id = server.id.as_str();
+        if !server.has_auth_session()
+            || self.counts_loading(id)
             || self.counts_failed.contains(id)
             || self.counts_refreshed.contains(id)
         {
             return None;
         }
-        let server = self
-            .catalog
-            .servers
-            .iter()
-            .find(|server| server.id == id && server.has_auth_session())?
-            .clone();
         let mut slot = RequestSlot::new(
             RequestScope::ServerCounts {
                 server_id: id.into(),
@@ -393,8 +472,13 @@ impl ServerController {
             server.workspace_identity(),
         );
         let token = slot.issue();
-        self.count_requests.insert(id.into(), slot);
-        Some(CountRequest { server, token })
+        // A 401 may rotate the catalog token while this same request retries.
+        self.count_requests
+            .insert(id.into(), (slot, server.access_token.clone()));
+        Some(CountRequest {
+            server: server.clone(),
+            token,
+        })
     }
     pub(crate) fn finish_counts(
         &mut self,
@@ -402,17 +486,19 @@ impl ServerController {
         result: Result<ItemCounts>,
     ) -> CountResult {
         let id = &request.server.id;
-        let Some(slot) = self.count_requests.get_mut(id) else {
+        let Some((slot, issued_token)) = self.count_requests.get_mut(id) else {
             return CountResult::Ignored;
         };
         if !request.token.is_current(slot)
+            || *issued_token != request.server.access_token
             || !self.catalog.servers.iter().any(|current| {
-                current.id == *id
+                // A public metadata response can fill an unknown remote ID
+                // while this request is active. Edits reset the request slot.
+                current.same_credentials_and_user(&request.server)
+                    && (request.server.server_id.is_none()
+                        || current.server_id == request.server.server_id)
                     && current.has_auth_session()
-                    && request.token.is_for(&current.workspace_identity())
-                    && same_credentials(current, &request.server)
-                    && current.user_id == request.server.user_id
-                    && current.access_token == request.server.access_token
+                    && request.token.is_for(&request.server.workspace_identity())
             })
         {
             return CountResult::Ignored;
@@ -466,10 +552,4 @@ impl ServerController {
             None
         }
     }
-}
-
-fn same_credentials(current: &CachedServer, requested: &CachedServer) -> bool {
-    current.endpoint == requested.endpoint
-        && current.username == requested.username
-        && current.password == requested.password
 }

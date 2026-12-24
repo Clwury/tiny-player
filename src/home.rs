@@ -74,6 +74,7 @@ use gpui::{
 
 #[derive(Clone, Debug)]
 pub enum HomeEvent {
+    InitialFeed(Result<(), String>),
     BackToServers,
     SwitchServer(String),
     AddServer,
@@ -95,6 +96,7 @@ pub enum HomeEvent {
 impl HomeEvent {
     pub(crate) fn trace(&self) {
         let operation = match self {
+            Self::InitialFeed(_) => "home.initial_feed",
             Self::BackToServers => "home.back_to_servers",
             Self::SwitchServer(_) => "home.switch_server",
             Self::AddServer => "home.add_server",
@@ -112,6 +114,7 @@ impl HomeEvent {
 
 #[derive(Clone, Debug)]
 enum HomeContentEvent {
+    InitialFeed(Result<(), String>),
     TitleChanged,
     SearchHistoryChanged(SearchHistory),
     OpenPlayback(Box<PlaybackRequest>),

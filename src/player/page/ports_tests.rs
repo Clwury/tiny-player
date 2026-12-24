@@ -42,8 +42,7 @@ impl PlaybackSourceGateway for Source {
     fn subtitle_tracks(
         &self,
         _: &crate::emby::MediaSource,
-        _: &str,
-        _: &str,
+        _: &ResolvedPlayback,
     ) -> Vec<PlaybackTrack> {
         vec![]
     }

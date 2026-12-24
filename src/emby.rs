@@ -1,9 +1,9 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::{
     Method,
-    blocking::Client,
+    blocking::{Client, Response},
     header::{CONTENT_TYPE, HeaderMap},
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -14,8 +14,12 @@ use crate::server::{CachedServer, ServerEndpoint};
 pub mod image;
 pub mod item;
 pub mod playback;
+mod session;
+pub(crate) use session::{ConfirmedLogin, SessionEvent};
 pub mod show;
 pub mod system;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod user;
 
 pub use image::{DownloadedImage, EmbyImageRequest, EmbyImageType, ImageQuality};
@@ -44,6 +48,13 @@ pub struct EmbyClient {
     device_id: String,
     device_name: String,
     http: Client,
+    session: Option<Arc<session::Session>>,
+}
+
+enum AuthenticatedRequest {
+    Api,
+    Json(String),
+    Image,
 }
 
 impl EmbyClient {
@@ -68,6 +79,7 @@ impl EmbyClient {
             device_id,
             device_name: device_name_from_system_name(sysinfo::System::name().as_deref()),
             http,
+            session: None,
         })
     }
 
@@ -172,123 +184,71 @@ impl EmbyClient {
         method: Method,
         url: url::Url,
     ) -> Result<String> {
-        let access_token = server
-            .access_token
-            .as_deref()
-            .ok_or_else(|| anyhow!("Emby 访问令牌缺失，请重新登录服务器"))?;
-        let user_id = server
-            .user_id
-            .as_deref()
-            .ok_or_else(|| anyhow!("Emby 用户 ID 缺失，请重新登录服务器"))?;
-        let authorization = self.authenticated_authorization_header(access_token, user_id);
-        let include_secrets = log_secrets();
-
-        debug!(method = %method, url = %url_for_log(&url, include_secrets), "sending authenticated Emby request");
-        if include_secrets {
-            debug!(
-                method = %method,
-                url = %url,
-                x_emby_authorization = %authorization,
-                x_emby_token = %access_token,
-                "full authenticated Emby request headers"
-            );
-        }
-
-        let response = self
-            .http
-            .request(method, url)
-            .header("Accept", "*/*")
-            .header("Content-Type", "application/json")
-            .header("X-Emby-Authorization", authorization)
-            .header("X-Emby-Token", access_token)
-            .header("User-Agent", self.user_agent())
-            .send()
-            .map_err(|error| anyhow!("连接 Emby 服务器失败：{}", error.without_url()))?;
-
-        let status = response.status();
-        let response_headers = include_secrets.then(|| format!("{:?}", response.headers()));
-        let response_body = response.text().context("读取 Emby API 响应失败")?;
-        debug!(status = %status, "received authenticated Emby response");
-        if let Some(response_headers) = response_headers {
-            debug!(
-                status = %status,
-                headers = %response_headers,
-                body = %response_body,
-                "full authenticated Emby response"
-            );
-        }
-
-        if !status.is_success() {
-            bail!("Emby API 请求失败：HTTP {status} {response_body}");
-        }
-
-        Ok(response_body)
+        let response = self.send_authenticated(server, method, url, AuthenticatedRequest::Api)?;
+        read_api_response(response)
     }
 
-    fn send_authenticated_body_url<B>(
+    fn send_authenticated_body_url<B: Serialize + ?Sized>(
         &self,
         server: &CachedServer,
         method: Method,
         url: url::Url,
         body: &B,
-    ) -> Result<String>
-    where
-        B: Serialize + ?Sized,
-    {
-        let access_token = server
-            .access_token
-            .as_deref()
-            .ok_or_else(|| anyhow!("Emby 访问令牌缺失，请重新登录服务器"))?;
+    ) -> Result<String> {
+        let body = serde_json::to_string(body).context("序列化 Emby API 请求失败")?;
+        let response =
+            self.send_authenticated(server, method, url, AuthenticatedRequest::Json(body))?;
+        read_api_response(response)
+    }
+
+    fn send_authenticated(
+        &self,
+        server: &CachedServer,
+        method: Method,
+        url: url::Url,
+        kind: AuthenticatedRequest,
+    ) -> Result<Response> {
         let user_id = server
             .user_id
             .as_deref()
             .ok_or_else(|| anyhow!("Emby 用户 ID 缺失，请重新登录服务器"))?;
-        let authorization = self.authenticated_authorization_header(access_token, user_id);
-        let request_body = serde_json::to_string(body).context("序列化 Emby API 请求失败")?;
         let include_secrets = log_secrets();
-
-        debug!(method = %method, url = %url_for_log(&url, include_secrets), "sending authenticated Emby request with body");
-        if include_secrets {
-            debug!(
-                method = %method,
-                url = %url,
-                x_emby_authorization = %authorization,
-                x_emby_token = %access_token,
-                body = %request_body,
-                "full authenticated Emby request with body"
-            );
-        }
-
-        let response = self
-            .http
-            .request(method, url)
-            .header("Accept", "*/*")
-            .header("Content-Type", "application/json")
-            .header("X-Emby-Authorization", authorization)
-            .header("X-Emby-Token", access_token)
-            .header("User-Agent", self.user_agent())
-            .body(request_body)
-            .send()
-            .map_err(|error| anyhow!("连接 Emby 服务器失败：{}", error.without_url()))?;
-
-        let status = response.status();
-        let response_headers = include_secrets.then(|| format!("{:?}", response.headers()));
-        let response_body = response.text().context("读取 Emby API 响应失败")?;
-        debug!(status = %status, "received authenticated Emby response");
-        if let Some(response_headers) = response_headers {
-            debug!(
-                status = %status,
-                headers = %response_headers,
-                body = %response_body,
-                "full authenticated Emby response"
-            );
-        }
-
-        if !status.is_success() {
-            bail!("Emby API 请求失败：HTTP {status} {response_body}");
-        }
-
-        Ok(response_body)
+        let send = |access_token: &str| {
+            let authorization = self.authenticated_authorization_header(access_token, user_id);
+            debug!(method = %method, url = %url_for_log(&url, include_secrets), "sending authenticated Emby request");
+            if include_secrets {
+                debug!(
+                    method = %method,
+                    url = %url,
+                    x_emby_authorization = %authorization,
+                    x_emby_token = %access_token,
+                    "full authenticated Emby request headers"
+                );
+            }
+            let mut request = self
+                .http
+                .request(method.clone(), url.clone())
+                .header("X-Emby-Authorization", authorization)
+                .header("X-Emby-Token", access_token)
+                .header("User-Agent", self.user_agent());
+            request = if matches!(kind, AuthenticatedRequest::Image) {
+                request.header("Accept", "image/*,*/*;q=0.8")
+            } else {
+                request
+                    .header("Accept", "*/*")
+                    .header("Content-Type", "application/json")
+            };
+            if let AuthenticatedRequest::Json(body) = &kind {
+                if include_secrets {
+                    debug!(body = %body, "full authenticated Emby request body");
+                }
+                request = request.body(body.clone());
+            }
+            request
+                .send()
+                .map_err(|error| anyhow!("连接 Emby 服务器失败：{}", error.without_url()))
+        };
+        self.with_access_token(server, send)
     }
 
     fn send_authenticated_bytes_url(
@@ -297,38 +257,8 @@ impl EmbyClient {
         method: Method,
         url: url::Url,
     ) -> Result<DownloadedImage> {
-        let access_token = server
-            .access_token
-            .as_deref()
-            .ok_or_else(|| anyhow!("Emby 访问令牌缺失，请重新登录服务器"))?;
-        let user_id = server
-            .user_id
-            .as_deref()
-            .ok_or_else(|| anyhow!("Emby 用户 ID 缺失，请重新登录服务器"))?;
-        let authorization = self.authenticated_authorization_header(access_token, user_id);
+        let response = self.send_authenticated(server, method, url, AuthenticatedRequest::Image)?;
         let include_secrets = log_secrets();
-
-        debug!(method = %method, url = %url_for_log(&url, include_secrets), "sending authenticated Emby image request");
-        if include_secrets {
-            debug!(
-                method = %method,
-                url = %url,
-                x_emby_authorization = %authorization,
-                x_emby_token = %access_token,
-                "full authenticated Emby image request headers"
-            );
-        }
-
-        let response = self
-            .http
-            .request(method, url)
-            .header("Accept", "image/*,*/*;q=0.8")
-            .header("X-Emby-Authorization", authorization)
-            .header("X-Emby-Token", access_token)
-            .header("User-Agent", self.user_agent())
-            .send()
-            .map_err(|error| anyhow!("连接 Emby 服务器失败：{}", error.without_url()))?;
-
         let status = response.status();
         let content_type = content_type_header(response.headers());
         let response_headers = include_secrets.then(|| format!("{:?}", response.headers()));
@@ -364,20 +294,17 @@ impl EmbyClient {
     }
 
     pub fn playback_http_headers(&self, server: &CachedServer) -> Result<Vec<(String, String)>> {
-        let access_token = server
-            .access_token
-            .as_deref()
-            .ok_or_else(|| anyhow!("Emby 访问令牌缺失，请重新登录服务器"))?;
+        let access_token = self.access_token(server)?;
         let user_id = server
             .user_id
             .as_deref()
             .ok_or_else(|| anyhow!("Emby 用户 ID 缺失，请重新登录服务器"))?;
-        let authorization = self.authenticated_authorization_header(access_token, user_id);
+        let authorization = self.authenticated_authorization_header(&access_token, user_id);
 
         Ok(vec![
             ("Accept".to_string(), "*/*".to_string()),
             ("X-Emby-Authorization".to_string(), authorization),
-            ("X-Emby-Token".to_string(), access_token.to_string()),
+            ("X-Emby-Token".to_string(), access_token),
             ("User-Agent".to_string(), self.user_agent()),
         ])
     }
@@ -399,6 +326,25 @@ impl EmbyClient {
     fn user_agent(&self) -> String {
         format!("{}/{VERSION}", self.client_name)
     }
+}
+
+fn read_api_response(response: Response) -> Result<String> {
+    let status = response.status();
+    let response_headers = log_secrets().then(|| format!("{:?}", response.headers()));
+    let response_body = response.text().context("读取 Emby API 响应失败")?;
+    debug!(status = %status, "received authenticated Emby response");
+    if let Some(response_headers) = response_headers {
+        debug!(
+            status = %status,
+            headers = %response_headers,
+            body = %response_body,
+            "full authenticated Emby response"
+        );
+    }
+    if !status.is_success() {
+        bail!("Emby API 请求失败：HTTP {status} {response_body}");
+    }
+    Ok(response_body)
 }
 
 fn resolve_client_name(

@@ -837,7 +837,6 @@ fn resume_restores_played_version_when_server_keeps_returning_group_id(cx: &mut 
     page.update(cx, |page, cx| {
         let selected = selected_playback(
             page.detail_view().unwrap(),
-            &page.current_server,
             PlaybackLanguagePreferences::get(cx),
             &SavedTrackChoices::default(),
         )

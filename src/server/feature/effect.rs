@@ -1,6 +1,6 @@
-use super::gateway::ServerGateway;
+use super::{ServerLogin, gateway::ServerGateway};
 use crate::server::{AddServerSubmission, CachedServer};
-use anyhow::{Result, anyhow, ensure};
+use anyhow::Result;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -10,12 +10,7 @@ pub(crate) fn prepare_server(
     existing: Option<&CachedServer>,
 ) -> Result<CachedServer> {
     if let Some(existing) = existing {
-        return Ok(CachedServer {
-            endpoint: submission.endpoint.clone(),
-            username: submission.username.clone(),
-            password: submission.password.clone(),
-            ..existing.clone()
-        });
+        return Ok(existing.clone().with_credentials(submission.clone()));
     }
     let info = client.public_system_info(submission)?;
     Ok(CachedServer {
@@ -37,44 +32,21 @@ pub(crate) fn prepare_server(
 pub(crate) fn authenticate_server(
     client: &impl ServerGateway,
     server: &CachedServer,
-) -> Result<CachedServer> {
-    let submission = AddServerSubmission {
-        endpoint: server.endpoint.clone(),
-        username: server.username.clone(),
-        password: server.password.clone(),
-    };
+) -> Result<ServerLogin> {
+    if server.has_auth_session() {
+        return Ok(ServerLogin::Reused);
+    }
+    let submission = AddServerSubmission::from(server);
     let session = client.authenticate_by_name(&submission)?;
-    let user_id = session
-        .user_id()
-        .filter(|id| !id.trim().is_empty())
-        .ok_or_else(|| anyhow!("Emby 认证响应缺少用户 ID"))?;
-    ensure!(
-        !session.access_token.trim().is_empty(),
-        "Emby 认证响应缺少访问令牌"
-    );
+    let user_id = session.validated_user_id()?;
 
-    // Entry always authenticates. Refresh metadata when login omits it, because
-    // the cached name may describe a previous endpoint after an edit.
-    let server_name = session.server_name();
-    let info = if server_name.is_none() {
-        client.public_system_info(&submission).ok()
-    } else {
-        None
-    };
-    let server_name = server_name
-        .or_else(|| info.as_ref().and_then(|info| info.server_name.clone()))
-        .or_else(|| server.server_name.clone());
-
-    Ok(CachedServer {
+    Ok(ServerLogin::SignedIn(Box::new(CachedServer {
         user_id: Some(user_id),
-        server_id: session
-            .server_id()
-            .or_else(|| info.and_then(|info| info.id))
-            .or_else(|| server.server_id.clone()),
-        server_name,
+        server_id: session.server_id().or_else(|| server.server_id.clone()),
+        server_name: session.server_name(),
         access_token: Some(session.access_token),
         ..server.clone()
-    })
+    })))
 }
 
 pub(crate) fn download_icon(

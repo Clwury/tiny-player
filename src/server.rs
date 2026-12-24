@@ -182,7 +182,17 @@ pub struct AddServerSubmission {
     pub password: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+impl From<&CachedServer> for AddServerSubmission {
+    fn from(server: &CachedServer) -> Self {
+        Self {
+            endpoint: server.endpoint.clone(),
+            username: server.username.clone(),
+            password: server.password.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CachedServer {
     pub id: String,
     pub endpoint: ServerEndpoint,
@@ -203,6 +213,37 @@ pub struct CachedServer {
 }
 
 impl CachedServer {
+    pub(crate) fn with_credentials(mut self, submission: AddServerSubmission) -> Self {
+        if self.endpoint != submission.endpoint {
+            self.server_id = None;
+        }
+        // A saved login belongs to the exact connection and credentials.
+        // The next entry authenticates with the new values.
+        if self.endpoint != submission.endpoint
+            || self.username != submission.username
+            || self.password != submission.password
+        {
+            self.user_id = None;
+            self.access_token = None;
+        }
+        self.endpoint = submission.endpoint;
+        self.username = submission.username;
+        self.password = submission.password;
+        self
+    }
+
+    pub(crate) fn same_account(&self, other: &Self) -> bool {
+        self.server_id == other.server_id && self.same_credentials_and_user(other)
+    }
+
+    pub(crate) fn same_credentials_and_user(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.endpoint == other.endpoint
+            && self.username == other.username
+            && self.password == other.password
+            && self.user_id == other.user_id
+    }
+
     pub(crate) fn workspace_identity(&self) -> crate::effects::WorkspaceIdentity {
         crate::effects::WorkspaceIdentity {
             local_server_id: self.id.clone(),

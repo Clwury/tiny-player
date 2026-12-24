@@ -24,6 +24,7 @@ impl TinyApp {
                 }
                 event.trace();
                 match event {
+                    HomeEvent::InitialFeed(result) => self.finish_initial_feed(result, cx),
                     HomeEvent::BackToServers => self.show_servers_page_from_home(cx),
                     HomeEvent::AddServer => self.show_add_server_dialog(cx),
                     HomeEvent::OpenServerMenu {

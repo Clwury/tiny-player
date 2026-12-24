@@ -39,8 +39,7 @@ pub(in crate::player) fn resolve(
     let requested_item_id = source.playback_item_id(&item.item_id);
     let mut resolved = gateway.resolve_source(requested_item_id, selected_media_source_id)?;
     let audio_tracks = playback_audio_tracks_for_source(source);
-    let subtitle_tracks =
-        gateway.subtitle_tracks(source, &resolved.item_id, &resolved.media_source_id);
+    let subtitle_tracks = gateway.subtitle_tracks(source, &resolved);
     let mut selected_tracks =
         preferred_playback_track_selection(source, &subtitle_tracks, languages);
     saved_tracks.apply(&audio_tracks, &subtitle_tracks, &mut selected_tracks);

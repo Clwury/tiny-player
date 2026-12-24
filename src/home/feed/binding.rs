@@ -1,6 +1,6 @@
 //! GPUI delivery handles and accepted feed results for one workspace.
 use crate::home::{
-    HomeContent, WorkspaceIdentity, cache as home_cache,
+    HomeContent, HomeContentEvent, WorkspaceIdentity, cache as home_cache,
     feed::{FeedIntent, FeedRequest, FeedRequestKind, FeedResponse, FeedUpdate},
     notification::{
         HOME_RESUME_ITEMS_NOTIFICATION_KEY, HOME_USER_VIEWS_NOTIFICATION_KEY, NotificationScope,
@@ -17,6 +17,7 @@ const HOME_CACHED_IMAGE_ENSURE_DELAY: Duration = Duration::from_millis(16);
 /// jobs until completion to preserve the IO limit; tokens suppress stale notices.
 #[derive(Debug)]
 pub(in crate::home) struct FeedEffects {
+    initial_feed_reported: bool,
     snapshot: crate::effects::EffectHandle<Task<()>>,
     views: crate::effects::EffectHandle<Task<()>>,
     resume: crate::effects::EffectHandle<Task<()>>,
@@ -34,6 +35,7 @@ impl FeedEffects {
     pub(in crate::home) fn new(identity: WorkspaceIdentity) -> Self {
         use crate::effects::{RequestScope, RequestSlot};
         Self {
+            initial_feed_reported: false,
             snapshot: Default::default(),
             views: Default::default(),
             resume: Default::default(),
@@ -133,6 +135,22 @@ impl HomeContent {
             &self.request_identity(),
         );
         let accepted = !matches!(update, FeedUpdate::Ignored);
+        // A cached snapshot is immediately usable for rendering. Only accepted
+        // network responses decide whether the new server can serve Home.
+        if !self.feed_effects.initial_feed_reported {
+            let outcome = match &update {
+                FeedUpdate::Views | FeedUpdate::Resume => Some(Ok(())),
+                FeedUpdate::Failed {
+                    kind: FeedRequestKind::Views | FeedRequestKind::Resume,
+                    message,
+                } if self.controller.feed_view().both_failed => Some(Err(message.clone())),
+                _ => None,
+            };
+            if let Some(outcome) = outcome {
+                self.feed_effects.initial_feed_reported = true;
+                cx.emit(HomeContentEvent::InitialFeed(outcome));
+            }
+        }
         if accepted {
             self.layout.content_changed();
         }

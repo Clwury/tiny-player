@@ -140,7 +140,6 @@ fn grouped_season_playback_keeps_all_episodes_and_syncs_detail_selection() {
     detail.controller.state.selected_episode_id = Some("episode-7".into());
     let playback = selected_playback(
         detail.view(),
-        &server(),
         PlaybackLanguagePreferences::default(),
         &SavedTrackChoices::default(),
     )
@@ -324,13 +323,8 @@ fn detail_and_playback_follow_languages_without_overriding_manual_subtitles() {
             .selected_subtitle_label(languages.subtitle, None),
         "简体中文"
     );
-    let selected = selected_playback(
-        detail.view(),
-        &server(),
-        languages,
-        &SavedTrackChoices::default(),
-    )
-    .unwrap();
+    let selected =
+        selected_playback(detail.view(), languages, &SavedTrackChoices::default()).unwrap();
     assert_eq!(selected.selected_tracks.audio_stream_index, Some(3));
     assert_eq!(selected.selected_tracks.subtitle_stream_index, Some(7));
 
@@ -351,7 +345,7 @@ fn detail_and_playback_follow_languages_without_overriding_manual_subtitles() {
             .selected_subtitle_label(languages.subtitle, saved.subtitle.as_ref()),
         "English"
     );
-    let selected = selected_playback(detail.view(), &server(), languages, &saved).unwrap();
+    let selected = selected_playback(detail.view(), languages, &saved).unwrap();
     assert_eq!(selected.selected_tracks.subtitle_stream_index, Some(4));
 }
 

@@ -21,8 +21,13 @@ impl TinyApp {
         let Some(request) = self.server_feature.begin_counts(server_id) else {
             return;
         };
+        self.run_item_counts(request, cx);
+    }
+
+    pub(super) fn run_item_counts(&mut self, request: CountRequest, cx: &mut Context<Self>) {
+        let server_id = request.server.id.clone();
         let Some(client) = self.emby_client.clone() else {
-            self.server_feature.reset_counts(server_id);
+            self.server_feature.reset_counts(&server_id);
             self.push_app_error_notification("Emby HTTP 客户端不可用", cx);
             cx.notify();
             return;
@@ -37,17 +42,26 @@ impl TinyApp {
         });
         self.server_effects
             .counts
-            .entry(server_id.into())
+            .entry(server_id)
             .or_default()
             .replace(delivery);
     }
 
-    fn finish_item_counts(
+    pub(super) fn finish_item_counts(
         &mut self,
         request: CountRequest,
         result: Result<ItemCounts>,
         cx: &mut Context<Self>,
     ) {
+        // Start counts in parallel, but keep the saved totals if both initial
+        // Home requests fail and this selection is rolled back.
+        if let Some(entry) = self.server_effects.pending_entry.as_mut()
+            && let super::shell::AppRoute::Home(workspace) = self.shell.route()
+            && workspace.local_server_id == request.server.id
+        {
+            entry.counts = Some((request, result));
+            return;
+        }
         match self.server_feature.finish_counts(&request, result) {
             CountResult::Ignored => return,
             CountResult::Saved => self.schedule_cache_save("保存媒体数量缓存失败", cx),

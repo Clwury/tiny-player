@@ -183,6 +183,10 @@ mod tests {
         let path = temp.path().join("servers.json");
         let mut cache = server_cache_with_ids(&["first", "second"]);
         cache.auto_start_server_id = Some("second".into());
+        // Exercise the password sign-in path for an incomplete saved session.
+        let (submission, requests) = crate::emby::test_support::mock_sign_in(true);
+        cache.servers[1].endpoint = submission.endpoint;
+        cache.servers[1].access_token = None;
         // Ordering does not change the selected startup server.
         cache.servers.reverse();
         storage::save_to(&cache, &path).unwrap();
@@ -194,18 +198,17 @@ mod tests {
             app.window_persistence_enabled = false;
             assert_eq!(app.server_feature.selecting_server_id(), Some("second"));
             assert!(matches!(app.shell.page(), Page::Servers));
-            let requested = app.server_feature.server("second").unwrap().clone();
-            let token = app.server_feature.authentication_token().unwrap();
-            app.server_effects.auth.cancel();
-            let authenticated = crate::server::CachedServer {
-                access_token: Some("new-startup-token".into()),
-                ..requested.clone()
-            };
-            app.finish_select_server_for_test(requested, token, Ok(authenticated), cx);
             app
         });
         cx.simulate_resize(size(px(1100.0), px(720.0)));
         cx.run_until_parked();
+        let requests = requests.join().unwrap();
+        assert!(requests[0].starts_with("POST /emby/Users/AuthenticateByName "));
+        assert!(requests[1..].iter().all(|request| {
+            request
+                .to_ascii_lowercase()
+                .contains("x-emby-token: new-token")
+        }));
         let home_id = app.read_with(cx, |app, _| match app.shell.page() {
             Page::Home(home) => home.entity_id(),
             _ => panic!("auto start must open the saved server"),

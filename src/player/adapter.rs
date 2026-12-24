@@ -72,14 +72,20 @@ impl PlaybackSourceGateway for EmbyPlaybackGateway {
     fn subtitle_tracks(
         &self,
         source: &MediaSource,
-        item_id: &str,
-        media_source_id: &str,
+        playback: &ResolvedPlayback,
     ) -> Vec<super::PlaybackTrack> {
         subtitles::playback_subtitle_tracks_for_source(
             source,
-            &self.server,
-            item_id,
-            media_source_id,
+            &CachedServer {
+                access_token: playback
+                    .http_headers
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case("X-Emby-Token"))
+                    .map(|(_, token)| token.clone()),
+                ..self.server.clone()
+            },
+            &playback.item_id,
+            &playback.media_source_id,
         )
     }
 }

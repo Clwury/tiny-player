@@ -13,6 +13,17 @@ mod authentication;
 mod mutations;
 mod queries;
 
+#[derive(Debug)]
+pub(super) struct CredentialsRejected(pub(super) &'static str);
+
+impl std::fmt::Display for CredentialsRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for CredentialsRejected {}
+
 fn add_resume_items_query(url: &mut url::Url) {
     url.query_pairs_mut()
         .append_pair("EnableImages", "true")
@@ -371,6 +382,18 @@ pub struct AuthSession {
 }
 
 impl AuthSession {
+    pub(crate) fn validated_user_id(&self) -> Result<String> {
+        let user_id = self
+            .user_id()
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| anyhow!("Emby 认证响应缺少用户 ID"))?;
+        anyhow::ensure!(
+            !self.access_token.trim().is_empty(),
+            "Emby 认证响应缺少访问令牌"
+        );
+        Ok(user_id)
+    }
+
     pub fn user_id(&self) -> Option<String> {
         self.user
             .as_ref()

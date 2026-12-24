@@ -60,7 +60,7 @@ impl TinyApp {
                 }
             })
             .when(
-                matches!(self.shell.page(), Page::Home(_)) && self.has_app_notifications(),
+                self.shell.home().is_some() && self.has_app_notifications(),
                 |this| {
                     this.child(deferred(self.render_app_notification_layer(cx)).with_priority(4))
                 },

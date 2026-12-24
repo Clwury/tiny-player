@@ -28,21 +28,41 @@ use super::playback::{DetailPlaybackCommand, SelectedPlayback, playback_queue};
 use crate::{
     home::detail::model::SeriesDetailModel,
     media::{
-        PlaybackLanguagePreferences, SavedTrackChoices,
+        PlaybackLanguagePreferences, PlaybackTrack, PlaybackTrackExt, SavedTrackChoices,
         gateway::{PlaybackSourceGateway, ResolvedPlayback},
     },
 };
 
 pub(super) fn run_playback(
     gateway: &(impl PlaybackSourceGateway + ?Sized),
-    command: &DetailPlaybackCommand,
+    command: &mut DetailPlaybackCommand,
 ) -> anyhow::Result<ResolvedPlayback> {
-    gateway.resolve_source(&command.selected.item_id, &command.selected.media_source_id)
+    let selected = &mut command.selected;
+    let playback = gateway.resolve_source(&selected.item_id, &selected.media_source_id)?;
+    // PlaybackInfo may have refreshed the session or resolved a grouped item.
+    // Bind transport URLs only now, keeping the user's stream choice intact.
+    let source = selected
+        .queue
+        .current()
+        .and_then(|item| {
+            item.media_sources.iter().find(|source| {
+                source.id.as_deref().map(str::trim) == Some(selected.media_source_id.as_str())
+            })
+        })
+        .ok_or_else(|| anyhow::anyhow!("请选择视频源"))?;
+    selected.subtitle_tracks = gateway.subtitle_tracks(source, &playback);
+    if let Some(index) = selected.selected_tracks.subtitle_stream_index {
+        let track = selected
+            .subtitle_tracks
+            .iter()
+            .find(|track| track.stream_index == index);
+        selected.selected_tracks.set_subtitle_track(track);
+    }
+    Ok(playback)
 }
 
 pub(super) fn selected_playback(
     detail: &SeriesDetailModel,
-    gateway: &(impl PlaybackSourceGateway + ?Sized),
     languages: PlaybackLanguagePreferences,
     saved_tracks: &SavedTrackChoices,
 ) -> Result<SelectedPlayback, String> {
@@ -72,7 +92,12 @@ pub(super) fn selected_playback(
 
     let audio_tracks = crate::media::playback_audio_tracks_for_source(source);
     let item_id = source.playback_item_id(&item.id);
-    let subtitle_tracks = gateway.subtitle_tracks(source, item_id, &media_source_id);
+    let subtitle_tracks = source
+        .subtitle_streams()
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, stream)| PlaybackTrack::from_subtitle_stream(stream, index))
+        .collect::<Vec<_>>();
     let mut selected_tracks =
         crate::media::preferred_playback_track_selection(source, &subtitle_tracks, languages);
     saved_tracks.apply(&audio_tracks, &subtitle_tracks, &mut selected_tracks);
