@@ -5,10 +5,14 @@ use super::{
 
 const VULKAN_HW_SURFACE_RESERVE_FRAMES: usize = 6;
 const VULKAN_IN_FLIGHT_FRAME_MARGIN: usize = 4;
+// 15 frames at 3840x1632 NV12, versus 44 at 1080p. This is a soft
+// watermark for scheduled CPU pixels, not a cap on decoder surfaces.
+const VAAPI_COPYBACK_SOFT_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::backend::ffmpeg) struct VideoOutputResourcePressure {
     pub(in crate::backend::ffmpeg) scheduled_video_frames: usize,
+    pub(in crate::backend::ffmpeg) copyback_budget_reached: bool,
     pub(in crate::backend::ffmpeg) decoded_video_frames: usize,
     pub(in crate::backend::ffmpeg) submitted_not_consumed_video_packets: usize,
     pub(in crate::backend::ffmpeg) prepare_worker_frames: usize,
@@ -26,6 +30,37 @@ pub(in crate::backend::ffmpeg) struct VideoOutputResourcePressure {
 }
 
 impl VideoOutputResourcePressure {
+    pub(super) fn scheduled_usage(
+        queue: &super::scheduled_video_queue::ScheduledVideoQueue,
+        backend: Option<crate::HardwareDecodeBackend>,
+        needs_subtitle_prefetch: bool,
+    ) -> (usize, bool) {
+        if backend != Some(crate::HardwareDecodeBackend::Vaapi) || needs_subtitle_prefetch {
+            return (queue.len(), false);
+        }
+        queue.with_frames(|frames| {
+            // Count visible bytes per frame, including across resolution changes.
+            // Do not charge padding, pooled spare capacity or GPU textures.
+            let mut bytes = 0u64;
+            for queued in frames {
+                let crate::render_host::FramePixels::RawVideo(raw) = &queued.frame.pixels else {
+                    continue;
+                };
+                for index in 0..raw.format.plane_count() {
+                    if let Ok(layout) = raw.format.plane_layout(queued.frame.size, index) {
+                        bytes = bytes.saturating_add(
+                            (layout.row_len as u64).saturating_mul(u64::from(layout.height)),
+                        );
+                    }
+                }
+                if bytes >= VAAPI_COPYBACK_SOFT_BYTES {
+                    return (frames.len(), true);
+                }
+            }
+            (frames.len(), false)
+        })
+    }
+
     pub(in crate::backend::ffmpeg) fn active_frames(self) -> usize {
         self.scheduled_video_frames
             .saturating_add(self.decoded_video_frames)
@@ -152,7 +187,9 @@ pub(in crate::backend::ffmpeg) fn video_output_resource_pressure(
         return true;
     }
 
-    pressure.active_frames() >= pressure.dynamic_frame_budget()
+    // A copyback queue may need to exceed the byte watermark to reach the
+    // start/resume or A/V targets above. Never lower the hard frame budget.
+    pressure.copyback_budget_reached || pressure.active_frames() >= pressure.dynamic_frame_budget()
 }
 
 pub(in crate::backend::ffmpeg) fn video_decode_block_reason_with_output_queue(
@@ -181,6 +218,7 @@ mod tests {
     ) -> VideoOutputResourcePressure {
         VideoOutputResourcePressure {
             scheduled_video_frames,
+            copyback_budget_reached: false,
             decoded_video_frames,
             submitted_not_consumed_video_packets,
             prepare_worker_frames: 0,
@@ -196,6 +234,93 @@ mod tests {
             audio_output_pending_nsecs: Some(duration_nsecs(AUDIO_OUTPUT_UNDERRUN_RESUME_DURATION)),
             render_backlogged: false,
         }
+    }
+
+    #[test]
+    fn copyback_watermark_counts_visible_planes_across_format_changes() {
+        use super::super::{QueuedVideoFrame, scheduled_video_queue::ScheduledVideoQueue};
+        use crate::{
+            HardwareDecodeBackend,
+            render_host::{
+                DecodedFrame, FrameColor, FramePixels, RawVideoChromaSite, RawVideoFormat,
+                RawVideoFrame, RawVideoPlanes, RawVideoRange, RenderSize,
+            },
+        };
+
+        // Only the visible layout matters. Avoid allocating 128 MiB of pixels.
+        let push = |queue: &mut ScheduledVideoQueue, format, width, height| {
+            let frame = DecodedFrame {
+                size: RenderSize { width, height },
+                pts: None,
+                key_frame: false,
+                pixels: FramePixels::RawVideo(RawVideoFrame {
+                    format,
+                    color: FrameColor::Sdr,
+                    range: RawVideoRange::Limited,
+                    chroma_site: RawVideoChromaSite::Left,
+                    metadata: None,
+                    planes: RawVideoPlanes::Owned(Vec::new()),
+                }),
+            };
+            let pts = queue.len() as u64 * 40_000_000;
+            queue.push_queued(QueuedVideoFrame::new(frame, pts, 40_000_000));
+        };
+        let usage = VideoOutputResourcePressure::scheduled_usage;
+        let vaapi = Some(HardwareDecodeBackend::Vaapi);
+        let mut queue = ScheduledVideoQueue::default();
+        for _ in 0..14 {
+            push(&mut queue, RawVideoFormat::Nv12, 3840, 1632);
+        }
+        assert_eq!(usage(&queue, vaapi, false), (14, false));
+        push(&mut queue, RawVideoFormat::Nv12, 3840, 1632);
+        assert_eq!(usage(&queue, vaapi, false), (15, true));
+        assert_eq!(usage(&queue, vaapi, true), (15, false));
+        for backend in [
+            None,
+            Some(HardwareDecodeBackend::Vulkan),
+            Some(HardwareDecodeBackend::VaapiVulkan),
+        ] {
+            assert_eq!(usage(&queue, backend, false), (15, false));
+        }
+        queue.pop_front();
+        // 14 NV12 frames leave 2,613,248 bytes. A 1280x720 P010 frame
+        // crosses that boundary, whereas an 8-bit frame would fit.
+        assert_eq!(usage(&queue, vaapi, false), (14, false));
+        push(&mut queue, RawVideoFormat::P010Le, 1280, 720);
+        assert_eq!(usage(&queue, vaapi, false), (15, true));
+    }
+
+    #[test]
+    fn copyback_watermark_only_throttles_steady_playback_with_enough_audio_and_video() {
+        let mut pressure = pressure_for_test(15, 0, 0);
+        assert!(!video_output_resource_pressure(pressure));
+        pressure.copyback_budget_reached = true;
+        assert!(video_output_resource_pressure(pressure));
+        assert!(!video_output_resource_pressure(
+            VideoOutputResourcePressure {
+                fill_phase_for_output_start: true,
+                ..pressure
+            }
+        ));
+        for forward in [
+            None,
+            Some(duration_nsecs(AUDIO_VIDEO_QUEUE_TARGET_DURATION) - 1),
+        ] {
+            assert!(!video_output_resource_pressure(
+                VideoOutputResourcePressure {
+                    queued_video_forward_nsecs: forward,
+                    ..pressure
+                }
+            ));
+        }
+        assert!(!video_output_resource_pressure(
+            VideoOutputResourcePressure {
+                audio_output_pending_nsecs: Some(
+                    duration_nsecs(AUDIO_OUTPUT_UNDERRUN_RESUME_DURATION) - 1
+                ),
+                ..pressure
+            }
+        ));
     }
 
     #[test]

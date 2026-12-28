@@ -182,11 +182,19 @@ impl PlaybackPipelineState {
             .pending_input_frames
             .saturating_add(prepare_snapshot.in_flight_frames)
             .saturating_add(prepare_snapshot.completed_frames);
+        let needs_prefetch = self.subtitle_pipeline.needs_prefetch();
         let scheduled_video_queue_limit_reached = self
             .output_scheduler
-            .scheduled_video_queue_limit_reached(self.subtitle_pipeline.needs_prefetch());
+            .scheduled_video_queue_limit_reached(needs_prefetch);
+        let (scheduled_video_frames, copyback_budget_reached) =
+            VideoOutputResourcePressure::scheduled_usage(
+                &self.output_scheduler.scheduled_video_queue,
+                self.video_decode_pipeline.info().hardware_decode_backend,
+                needs_prefetch,
+            );
         video_output_resource_pressure(VideoOutputResourcePressure {
-            scheduled_video_frames: self.output_scheduler.scheduled_video_queue_len(),
+            scheduled_video_frames,
+            copyback_budget_reached,
             decoded_video_frames: video_decode_snapshot.queued_frames,
             submitted_not_consumed_video_packets: video_decode_snapshot
                 .submitted_not_consumed_packets,
