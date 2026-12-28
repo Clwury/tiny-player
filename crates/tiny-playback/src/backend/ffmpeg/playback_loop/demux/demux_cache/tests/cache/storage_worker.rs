@@ -165,6 +165,33 @@ fn memory_only_cache_keeps_the_existing_forward_limit() {
 }
 
 #[test]
+fn readable_snapshot_stops_at_the_first_cold_packet_only_with_an_active_worker() {
+    let (_dir, _, shared) = fixture(true);
+    append_packets(&shared, 5);
+    let mut state = shared.state.lock().unwrap();
+    let count = |state: &DemuxPacketCacheState| {
+        state.packet_queue_snapshot().streams[0].readable_packets_for_stream
+    };
+    assert_eq!(count(&state), 5);
+    let disk = state.disk_cache.clone().unwrap();
+    state.change_packet_storage(2, |packet| packet.spill_to_disk(&disk).unwrap());
+    assert!(state.packets[&2].memory_packet().is_none());
+    assert_eq!(count(&state), 2);
+    state.disk_worker_active = false;
+    assert_eq!(count(&state), 5);
+    state.disk_worker_active = true;
+    let generation = state.generation;
+    state
+        .low_level_append_blocked_packet_generations
+        .insert(2, generation);
+    assert_eq!(
+        count(&state),
+        4,
+        "skip fenced packets before checking residency"
+    );
+}
+
+#[test]
 fn cold_cached_seek_waits_without_advancing_and_supplies_a_memory_reference() {
     let (_dir, _, shared) = fixture(true);
     append_packets(&shared, 20);
