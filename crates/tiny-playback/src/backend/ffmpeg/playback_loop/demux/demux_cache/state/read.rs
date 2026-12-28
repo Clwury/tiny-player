@@ -56,7 +56,7 @@ impl DemuxPacketCacheState {
                 && self
                     .packets
                     .get(&packet_id)
-                    .is_some_and(|packet| packet.memory_packet().is_none())
+                    .is_some_and(|packet| packet.memory_packet_ref().is_none())
             {
                 self.disk_read_requests.insert(packet_id);
                 continue;
@@ -773,25 +773,40 @@ impl DemuxPacketCacheState {
             || self
                 .packets
                 .get(&id)
-                .is_some_and(|packet| packet.memory_packet().is_some())
+                .is_some_and(|packet| packet.memory_packet_ref().is_some())
     }
 
     fn readable_packet_count_for_stream(&self, stream_index: c_int) -> usize {
         let Some(packet_id) = self.next_packet_id_for_stream(stream_index) else {
             return 0;
         };
-        let Some(queue) = self.read_range().stream_queues.get(&stream_index) else {
+        let range = self.read_range();
+        let Some(queue) = range.stream_queues.get(&stream_index) else {
             return 0;
         };
         let Some(position) = ordered_packet_position(queue, packet_id) else {
             return 0;
         };
+        // Append and trim maintain the per-stream queues alongside global_order.
+        // For one complete, unblocked range with no residency checks needed,
+        // every entry from the validated head to the scan limit is readable.
+        if self.ranges.len() == 1
+            && range.global_order.len() == self.packets.len()
+            && self.low_level_append_blocked_packet_generations.is_empty()
+            && (!self.disk_worker_active || self.disk_packets.is_empty())
+        {
+            return (queue.len() - position).min(DEMUX_PACKET_SNAPSHOT_READABLE_SCAN_LIMIT);
+        }
+
+        // The limit applies before skipping missing or fenced packets. Only
+        // a readable but cold packet stops the contiguous resident prefix.
         queue
             .iter()
             .skip(position)
             .take(DEMUX_PACKET_SNAPSHOT_READABLE_SCAN_LIMIT)
-            .filter(|packet_id| self.packet_readable_in_current_generation(**packet_id))
-            .take_while(|packet_id| self.packet_resident_for_read(**packet_id))
+            .filter(|id| !self.packet_blocked_for_current_generation(**id))
+            .filter_map(|id| self.packets.get(id))
+            .take_while(|packet| !self.disk_worker_active || packet.memory_packet_ref().is_some())
             .count()
     }
 

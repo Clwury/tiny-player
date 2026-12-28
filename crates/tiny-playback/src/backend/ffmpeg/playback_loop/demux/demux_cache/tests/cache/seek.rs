@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn readable_snapshot_counts_from_the_current_head_and_limits_candidates_before_filtering() {
+    let mut state = DemuxPacketCacheState::new(
+        0,
+        0,
+        ffi::AVCodecID::AV_CODEC_ID_MPEG4,
+        PlaybackSessionId(1),
+        cache_config_for_test(),
+    );
+    state.disk_worker_active = true;
+    let limit = DEMUX_PACKET_SNAPSHOT_READABLE_SCAN_LIMIT;
+    for i in 0..limit as u64 + 2 {
+        state.append_packet_fast(cached_anchor(i, i + 1));
+    }
+    let count = |state: &DemuxPacketCacheState| {
+        state.packet_queue_snapshot().streams[0].readable_packets_for_stream
+    };
+    assert_eq!(count(&state), limit);
+    state
+        .low_level_append_blocked_packet_generations
+        .insert(1, state.generation);
+    assert_eq!(count(&state), limit - 1);
+    state.low_level_append_blocked_packet_generations.clear();
+    let missing = state.packets.remove(&2).unwrap();
+    assert_eq!(count(&state), limit - 1);
+    state.packets.insert(2, missing);
+
+    state.set_reader_head_for_current_generation(0, limit as u64 - 1);
+    state.refresh_reader_tracking();
+    assert_eq!(count(&state), 3);
+    state.start_detached_append_range();
+    state.append_packet_fast(cached_anchor(1_000, 1_001));
+    assert_eq!(count(&state), 3);
+    state.generation += 1;
+    assert_eq!(count(&state), 0);
+}
+
+#[test]
 fn cache_full_decoder_empty_drains_existing_packets() {
     let mut config = cache_config_for_test();
     config.demuxer_readahead_secs = 3600.0;

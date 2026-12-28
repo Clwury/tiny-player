@@ -182,9 +182,15 @@ impl CachedDemuxPacket {
     pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn memory_packet(
         &self,
     ) -> Option<Arc<Mutex<AvPacket>>> {
+        self.memory_packet_ref().cloned()
+    }
+
+    pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn memory_packet_ref(
+        &self,
+    ) -> Option<&Arc<Mutex<AvPacket>>> {
         match &self.payload {
-            CachedDemuxPacketPayload::Memory(packet) => Some(Arc::clone(packet)),
-            CachedDemuxPacketPayload::Disk { hot, .. } => hot.clone(),
+            CachedDemuxPacketPayload::Memory(packet) => Some(packet),
+            CachedDemuxPacketPayload::Disk { hot, .. } => hot.as_ref(),
         }
     }
 
