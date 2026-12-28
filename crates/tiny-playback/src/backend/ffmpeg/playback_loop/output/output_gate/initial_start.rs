@@ -689,11 +689,12 @@ fn publish_initial_video_for_audio_commit(
         {
             let now = Instant::now();
             !control.is_user_paused()
-                && now.saturating_duration_since(transaction.audio_start_due_at)
-                    < std::time::Duration::from_millis(450)
                 && transaction.hard_deadline_at.saturating_duration_since(now)
                     > std::time::Duration::from_millis(50)
-                && vo_queue.waiting_for_first_presentation(session_id)
+                && vo_queue.waiting_for_first_presentation(
+                    session_id,
+                    now.saturating_duration_since(transaction.audio_start_due_at),
+                )
         }
         #[cfg(not(target_os = "linux"))]
         false

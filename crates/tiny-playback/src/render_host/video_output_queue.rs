@@ -205,6 +205,8 @@ struct VideoOutputQueueState {
     render_backpressure: RenderBackpressure,
     dropped_frames: u64,
     presentation_sequence: u64,
+    #[cfg(target_os = "linux")]
+    first_render_requested: bool,
     last_presented_at: Option<Instant>,
     select_by_deadline: bool,
     last_presentation: Option<VideoPresentation>,
@@ -225,9 +227,22 @@ impl VideoOutputQueue {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn waiting_for_first_presentation(&self, session_id: PlaybackSessionId) -> bool {
+    pub(crate) fn waiting_for_first_presentation(
+        &self,
+        session_id: PlaybackSessionId,
+        elapsed: Duration,
+    ) -> bool {
+        // A registered wakeup may belong to a hidden view. Only extend the
+        // grace period once this generation actually handed a frame to the
+        // renderer. Its first pipeline creation can outlast the normal wait.
+        const PRESENTER_GRACE: Duration = Duration::from_millis(450);
+        const RENDER_GRACE: Duration = Duration::from_secs(1);
+        if elapsed >= RENDER_GRACE {
+            return false;
+        }
         let state = self.inner.lock().expect("video output queue poisoned");
-        state.active_session_id == session_id
+        (elapsed < PRESENTER_GRACE || state.first_render_requested)
+            && state.active_session_id == session_id
             && state.presentation_sequence == 0
             && state
                 .presenter_wakeup
@@ -277,6 +292,8 @@ impl VideoOutputQueue {
                 render_backpressure,
                 dropped_frames: 0,
                 presentation_sequence: 0,
+                #[cfg(target_os = "linux")]
+                first_render_requested: false,
                 last_presented_at: None,
                 select_by_deadline: false,
                 last_presentation: None,
@@ -301,6 +318,10 @@ impl VideoOutputQueue {
         state.hardware_render_error = None;
         state.presentation_generation = state.presentation_generation.wrapping_add(1);
         state.last_presentation = None;
+        #[cfg(target_os = "linux")]
+        {
+            state.first_render_requested = false;
+        }
         state.last_presented_at = None;
         state.select_by_deadline = false;
         drop(state);
@@ -535,6 +556,10 @@ impl VideoOutputQueue {
         let mut state = self.inner.lock().expect("video output queue poisoned");
         state.select_by_deadline = realtime;
         let mut current = state.frames.pop_front()?;
+        #[cfg(target_os = "linux")]
+        if state.presentation_sequence == 0 {
+            state.first_render_requested = true;
+        }
         if realtime
             && state.last_presented_at.is_some_and(|last| {
                 now.saturating_duration_since(last) < VIDEO_MINIMUM_PRESENT_INTERVAL
@@ -868,6 +893,51 @@ mod tests {
                 .admit_frame(PlaybackSessionId::default(), frame, timing)
                 .accepted()
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_render_request_in_the_current_generation_extends_the_first_frame_wait() {
+        use std::sync::Arc;
+        let queue = VideoOutputQueue::default();
+        let session = PlaybackSessionId::default();
+        let waiting = |ms| queue.waiting_for_first_presentation(session, Duration::from_millis(ms));
+        assert!(!waiting(0));
+        let wakeup: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        queue.set_presenter_wakeup(Arc::downgrade(&wakeup));
+        assert!(waiting(449));
+        assert!(
+            queue
+                .take_for_render(Instant::now(), false, &mut Vec::new())
+                .is_none()
+        );
+        queue_timed_frame(&queue, None, true);
+        assert!(!waiting(450));
+        let take = || {
+            queue
+                .take_for_render(Instant::now(), false, &mut Vec::new())
+                .unwrap()
+        };
+        take();
+        assert!(waiting(450));
+        assert!(waiting(999));
+        assert!(!waiting(1000));
+        assert!(!queue.waiting_for_first_presentation(PlaybackSessionId(42), Duration::ZERO));
+        let stale = queue.presentation_identity();
+        queue.discard_pending_frames(session);
+        assert!(!waiting(450));
+        queue_timed_frame(&queue, None, true);
+        take();
+        queue.record_presentation(stale, 1);
+        assert!(waiting(600));
+        queue.record_presentation(queue.presentation_identity(), 1);
+        assert!(!waiting(0));
+        queue.begin_session(session);
+        assert!(!waiting(450));
+        queue_timed_frame(&queue, None, true);
+        take();
+        drop(wakeup);
+        assert!(!waiting(600));
     }
 
     #[test]
