@@ -24,6 +24,8 @@ mod color;
 mod dmabuf;
 mod dovi;
 mod ffi;
+#[cfg(target_os = "linux")]
+pub(crate) mod mapped_upload;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod output;
 #[cfg(target_os = "linux")]
@@ -63,6 +65,8 @@ impl Drop for VulkanContext {
 
 pub struct LibplaceboToneMapper {
     _context: ContextOwner,
+    #[cfg(target_os = "linux")]
+    upload_pool: Option<Arc<mapped_upload::UploadPool>>,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     output: output::OutputPool,
     gpu: ffi::pl_gpu,
@@ -174,6 +178,13 @@ impl LibplaceboToneMapper {
                 return Err(anyhow!("初始化 libplacebo renderer 失败"));
             }
 
+            let vulkan_device_key = vulkan_device
+                .as_ref()
+                .map(|device| vulkan_device_key(device));
+            let context = ContextOwner::new(VulkanContext {
+                vulkan,
+                _decode: vulkan_device,
+            });
             Ok(Self {
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
                 output: output::OutputPool::default(),
@@ -185,13 +196,10 @@ impl LibplaceboToneMapper {
                 dovi_cache: DoviMetadataCache::default(),
                 vulkan_texture_cache: Vec::new(),
                 vulkan_texture_generation: 0,
-                vulkan_device_key: vulkan_device
-                    .as_ref()
-                    .map(|device| vulkan_device_key(device)),
-                _context: ContextOwner::new(VulkanContext {
-                    vulkan,
-                    _decode: vulkan_device,
-                }),
+                vulkan_device_key,
+                #[cfg(target_os = "linux")]
+                upload_pool: mapped_upload::UploadPool::new(&context),
+                _context: context,
             })
         }
     }

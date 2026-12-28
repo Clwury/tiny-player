@@ -72,8 +72,23 @@ pub(super) fn create_device_on(
 
 pub(in crate::backend::ffmpeg) fn download_vaapi_frame(
     frame: *const ffi::AVFrame,
+    #[cfg(target_os = "linux")] upload: Option<&crate::libplacebo::mapped_upload::UploadLink>,
 ) -> Result<AvFrame, String> {
     download_frame_with(frame, |destination, source| unsafe {
+        #[cfg(target_os = "linux")]
+        if let Some(upload) = upload
+            && upload.prepare(destination, source)
+        {
+            let format = (*destination).format;
+            let result = ffi::av_hwframe_transfer_data(destination, source, 0);
+            if result >= 0 {
+                return result;
+            }
+            // A driver may reject the supplied layout. Retry the regular
+            // FFmpeg allocation without changing the requested bit depth.
+            ffi::av_frame_unref(destination);
+            (*destination).format = format;
+        }
         ffi::av_hwframe_transfer_data(destination, source, 0)
     })
 }

@@ -328,6 +328,12 @@ impl VideoDecodePipeline {
                 .fail(error.clone());
             return Err(error);
         }
+        #[cfg(target_os = "linux")]
+        let decoder = {
+            let mut decoder = decoder;
+            decoder.upload_link = self.upload_link.clone();
+            decoder
+        };
         let worker = match VideoDecodeWorker::spawn(decoder, self.frame_drop.epoch_handle()) {
             Ok(worker) => worker,
             Err(error) => {

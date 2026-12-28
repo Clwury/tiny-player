@@ -4410,6 +4410,8 @@ pub(in crate::backend::ffmpeg::playback_loop) fn hevc_in_flight_stall_output_blo
 }
 
 pub(super) struct VideoDecodePipeline {
+    #[cfg(target_os = "linux")]
+    upload_link: Option<crate::libplacebo::mapped_upload::UploadLink>,
     worker: VideoDecodeWorker,
     frame_drop: VideoDecodeFrameDrop,
     requested_hardware_mode: HardwareDecodeMode,

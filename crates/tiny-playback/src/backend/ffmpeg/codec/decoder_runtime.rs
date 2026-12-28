@@ -261,7 +261,11 @@ impl Decoder {
                         self.video_hw
                             .as_ref()
                             .ok_or_else(|| "VA-API 帧缺少硬解上下文".to_string())?
-                            .prepare_vaapi_frame(frame.as_mut_ptr())
+                            .prepare_vaapi_frame(
+                                frame.as_mut_ptr(),
+                                #[cfg(target_os = "linux")]
+                                self.upload_link.as_ref(),
+                            )
                             .and_then(|mut prepared| on_frame(prepared.as_mut_ptr()))
                     } else {
                         on_frame(frame.as_mut_ptr())

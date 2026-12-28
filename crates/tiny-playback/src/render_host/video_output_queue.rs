@@ -9,6 +9,8 @@ use super::{DecodedFrame, FrameBufferPool, PlaybackSessionId, RenderSize, Vulkan
 #[derive(Clone, Default)]
 pub struct VideoOutputQueue {
     inner: Arc<Mutex<VideoOutputQueueState>>,
+    #[cfg(target_os = "linux")]
+    pub(crate) upload_link: crate::libplacebo::mapped_upload::UploadLink,
 }
 
 /// Wall-clock presentation interval and nominal render budget. An extended

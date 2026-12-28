@@ -225,7 +225,13 @@ fn vaapi_copyback_reports_transfer_failure_without_software_scaling() {
     assert!(error.contains("不支持像素格式"), "{error}");
     let mut invalid = AvFrame::new().unwrap();
     unsafe { (*invalid.as_mut_ptr()).format = ffi::AVPixelFormat::AV_PIX_FMT_VAAPI as i32 };
-    let error = download_vaapi_frame(invalid.as_mut_ptr()).err().unwrap();
+    let error = download_vaapi_frame(
+        invalid.as_mut_ptr(),
+        #[cfg(target_os = "linux")]
+        None,
+    )
+    .err()
+    .unwrap();
     assert!(error.contains("hw_frames_ctx"), "{error}");
 }
 

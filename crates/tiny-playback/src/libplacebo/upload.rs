@@ -295,21 +295,31 @@ impl LibplaceboToneMapper {
         plane_data.component_size[..layout.components].fill(input.format.component_size());
         plane_data.component_map = layout.component_map;
         plane_data.pixel_stride = layout.pixel_stride;
-        // No asynchronous upload callback is set. The input owns the pixels
-        // until pl_upload_plane returns, including for padded FFmpeg planes.
+        // Pointer uploads only borrow pixels during this call. Mapped buffers
+        // stay unavailable for reuse until the GPU has also finished reading.
         let (data, stride) = input.planes.plane(plane_index);
         plane_data.row_stride = stride;
         plane_data.pixels = data.cast::<c_void>();
+        #[cfg(target_os = "linux")]
+        self.use_mapped_plane(&input.planes, plane_index, &mut plane_data);
 
         let mut out_plane = unsafe { mem::zeroed::<ffi::pl_plane>() };
-        if !unsafe {
+        let mut upload = |plane: &ffi::pl_plane_data| unsafe {
             ffi::pl_upload_plane(
                 self.gpu,
                 &mut out_plane,
                 &mut self.source_textures[plane_index],
-                &plane_data,
+                plane,
             )
-        } {
+        };
+        let mut ok = upload(&plane_data);
+        if !ok && !plane_data.buf.is_null() {
+            plane_data.buf = ptr::null();
+            plane_data.buf_offset = 0;
+            plane_data.pixels = data.cast::<c_void>();
+            ok = upload(&plane_data);
+        }
+        if !ok {
             return Err(anyhow!("libplacebo 上传视频帧平面失败"));
         }
         out_plane.flipped = false;

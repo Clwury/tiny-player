@@ -35,6 +35,8 @@ pub(super) struct Decoder {
     hardware_decode_mode: HardwareDecodeMode,
     auto_decode_plan: Option<super::hw::AutoDecodePlan>,
     hw_format_selection: Option<Box<VideoHwFormatSelection>>,
+    #[cfg(target_os = "linux")]
+    pub(super) upload_link: Option<crate::libplacebo::mapped_upload::UploadLink>,
 }
 
 // Decoder is moved into a dedicated worker thread and then accessed only from that thread.

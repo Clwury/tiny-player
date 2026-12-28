@@ -6,6 +6,8 @@ impl VideoDecodePipeline {
         let auto_decode_plan = decoder.auto_decode_plan().cloned();
         let frame_drop = VideoDecodeFrameDrop::default();
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            upload_link: decoder.upload_link.clone(),
             worker: VideoDecodeWorker::spawn(decoder, frame_drop.epoch_handle())?,
             frame_drop,
             requested_hardware_mode,

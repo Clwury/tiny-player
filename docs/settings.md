@@ -82,6 +82,8 @@ TINY_DEV_SETTINGS=1 ./target/release/tiny-player
 选择会自动保存，重新打开视频后生效，当前播放不会中断。macOS 两种设置窗口的“自动”都保存为 `auto`。Linux 和 Windows 的用户设置保存为 `auto`，开发设置保存为 `auto_with_copyback`。在这两个平台上，打开另一种设置窗口或修改其他选项不会改写硬解偏好。用户设置中的“自定义（开发设置）”和开发设置中的“自动（用户设置）”表示另一个设置窗口保存的选择。
 
 可通过 `TINY_HWDEC` 临时覆盖选择。`auto` 使用普通自动策略，`off` 或空值关闭硬解。macOS 支持 `videotoolbox` 或 `vt`。Linux 和 Windows 可用 `auto-copy` 选择开发自动策略，用 `force-vulkan` 强制 Vulkan。Linux 还可用 `vaapi`、`force-vaapi` 或 `vaapi-copy` 强制 VA-API 回传内存。无效值沿用已保存的选择。环境覆盖不会改写配置。
+Linux 的 VA-API 回传模式可通过 `TINY_PLAYER_VAAPI_UPLOAD_MIB=128` 试用 Vulkan 持久映射上传缓冲池。该值是每个渲染器的缓冲区有效分配预算（1–256 MiB，最多 24 个缓冲区），驱动实际占用可能更高。默认关闭，取消变量、设为 0 或传入无效值均关闭。仅用于 NV12 和 P010LE，要求设备支持线程安全、可缓存的主机映射和缓冲区上传。初始化期间、池满或不兼容时沿用普通回传路径。此选项会增加 GPU 可访问的系统内存占用，和 `TINY_PLAYER_DMABUF` 输出开关独立。
+
 GPU 映射模式对应配置值 `force_vaapi_vulkan`，环境值为 `vaapi-vulkan`（也接受 `force-vaapi-vulkan`、`vaapi-gpu`）。播放信息显示 `HW: vaapi-vulkan`；回传模式显示 `HW: vaapi-copy`。环境变量优先于设置，切换设置测试时需同时修改或取消 `TINY_HWDEC`。
 
 Linux 下可用 `TINY_VAAPI_DEVICE=/dev/dri/renderD128` 指定 DRM render node。Auto 使用该节点选择 GPU；未指定时按 FFmpeg 选中的 Vulkan GPU 的 vendor ID 排序，并将 VA-API 匹配到同一 GPU 的 render node。无法匹配节点时跳过该 VA-API 候选；Vulkan 设备不可用时仍可尝试 FFmpeg 默认 VA-API 设备。需要系统 VA-API 驱动及设备访问权限，支持的编码、profile、位深和尺寸取决于显卡和驱动。Auto 回退保留用户配置，播放信息显示实际后端；手动强制模式失败时不尝试其他后端。
