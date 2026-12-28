@@ -163,6 +163,8 @@ impl Decoder {
             time_base: stream.time_base,
             hardware_decode_mode,
             auto_decode_plan: None,
+            #[cfg(target_os = "linux")]
+            upload_link: None,
             hw_format_selection: video_hw.as_ref().map(|hw| {
                 Box::new(VideoHwFormatSelection {
                     pixel_format: hw.pixel_format(),

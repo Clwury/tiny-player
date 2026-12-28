@@ -88,6 +88,12 @@ impl VideoDecodePipeline {
             .ok_or_else(|| "Auto 解码回退缺少候选状态".to_string())?;
         let decoder = Decoder::open_auto_next(stream, plan)?;
         self.auto_decode_plan = decoder.auto_decode_plan().cloned();
+        #[cfg(target_os = "linux")]
+        let decoder = {
+            let mut decoder = decoder;
+            decoder.upload_link = self.upload_link.clone();
+            decoder
+        };
         let worker = VideoDecodeWorker::spawn(decoder, self.frame_drop.epoch_handle())?;
         self.worker = worker;
         self.decoder_epoch = self.decoder_epoch.saturating_add(1).max(1);

@@ -258,12 +258,17 @@ impl VideoHwDecodeContext {
     pub(super) fn prepare_vaapi_frame(
         &self,
         frame: *const ffi::AVFrame,
+        #[cfg(target_os = "linux")] upload: Option<&crate::libplacebo::mapped_upload::UploadLink>,
     ) -> std::result::Result<super::AvFrame, String> {
         #[cfg(target_os = "linux")]
         if let VideoHwDecodeDevice::VaapiVulkan { mapper, .. } = &self.device {
             return mapper.map(frame);
         }
-        download_vaapi_frame(frame)
+        download_vaapi_frame(
+            frame,
+            #[cfg(target_os = "linux")]
+            upload,
+        )
     }
 
     pub(super) fn attach_to_decoder(

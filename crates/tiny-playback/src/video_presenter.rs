@@ -576,6 +576,9 @@ impl VideoRenderWorker {
                             };
                             #[cfg(target_os = "linux")]
                             let completed = {
+                                if let Some(mapper) = &tone_mapper {
+                                    mapper.publish_upload_pool(&vo_queue.upload_link);
+                                }
                                 let mut completed = completed;
                                 // A subsequent result, even CPU fallback, cannot
                                 // overtake a texture that is still being acquired.

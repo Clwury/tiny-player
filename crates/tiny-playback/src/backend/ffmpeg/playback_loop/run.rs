@@ -297,6 +297,12 @@ pub(in crate::backend::ffmpeg) fn run_ffmpeg_playback(
     } = open_playback_input_with_fallback(&mut source, Arc::clone(&control), &event_tx)?;
     let mut session = PlaybackSession::new(source.session_id, source.start_position_seconds);
     let initial_playback_file_info = input.playback_file_info();
+    #[cfg(target_os = "linux")]
+    let video_decoder = {
+        let mut decoder = video_decoder;
+        decoder.upload_link = Some(video_output_queue.upload_link.clone());
+        decoder
+    };
     let mut video_decode_pipeline = VideoDecodePipeline::spawn(video_decoder)?;
     video_output_queue.set_auto_hardware_fallback(
         session.id(),
