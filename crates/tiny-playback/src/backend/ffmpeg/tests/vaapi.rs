@@ -234,8 +234,14 @@ fn exercise_playback_backend(
                     {
                         assert_eq!(raw.format, format);
                         assert_eq!(raw.color, color);
-                        let crate::render_host::RawVideoPlanes::Owned(planes) = raw.planes;
-                        assert_eq!(planes.len(), format.plane_count());
+                        assert_eq!(raw.planes.len(), format.plane_count());
+                        assert_eq!(
+                            matches!(
+                                raw.planes,
+                                crate::render_host::RawVideoPlanes::Copyback { .. }
+                            ),
+                            expected_backend == Some(HardwareDecodeBackend::Vaapi),
+                        );
                     }
                     _ => panic!("VA-API output must match the requested GPU mapping/copyback path"),
                 }

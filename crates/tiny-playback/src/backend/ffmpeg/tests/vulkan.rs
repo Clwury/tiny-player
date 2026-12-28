@@ -166,7 +166,7 @@ fn check_vulkan_crop(
         .unwrap();
         assert_eq!(vulkan.allocated_size, allocated_size);
         assert_eq!(vulkan.planes.len(), 2);
-        let raw = raw_video_frame_from_av_frame(sw_ptr, size, None, &pool)
+        let raw = raw_video_frame_from_av_frame(sw_ptr, size, None, &pool, None)
             .unwrap()
             .unwrap();
         let expected = renderer
