@@ -6151,6 +6151,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "smallvec",
  "tempfile",
  "tiny-video-color",
  "tokio",

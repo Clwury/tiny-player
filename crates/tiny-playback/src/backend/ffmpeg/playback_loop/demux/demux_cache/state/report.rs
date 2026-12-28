@@ -4,6 +4,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use smallvec::SmallVec;
+
 #[cfg(test)]
 use super::PlaybackCacheState;
 use super::seek_algorithm::{StreamSeekBlock, VideoSeekBlock};
@@ -458,23 +460,23 @@ impl DemuxPacketCacheState {
 
     pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn active_stream_forward_windows(
         &self,
-    ) -> Vec<StreamForwardWindow> {
+    ) -> SmallVec<[StreamForwardWindow; 3]> {
         self.stream_forward_windows(true)
     }
 
     pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn reader_stream_forward_windows(
         &self,
-    ) -> Vec<StreamForwardWindow> {
+    ) -> SmallVec<[StreamForwardWindow; 3]> {
         self.stream_forward_windows(false)
     }
 
-    fn stream_forward_windows(&self, include_detached: bool) -> Vec<StreamForwardWindow> {
+    fn stream_forward_windows(&self, include_detached: bool) -> SmallVec<[StreamForwardWindow; 3]> {
         let detached_stats = include_detached
             .then(|| self.detached_append_range())
             .flatten()
             .map(|range| self.range_forward_stats(range));
 
-        let mut windows = Vec::new();
+        let mut windows = SmallVec::new();
         for (stream_index, kind) in &self.stream_kinds {
             let mut state = self
                 .forward_streams

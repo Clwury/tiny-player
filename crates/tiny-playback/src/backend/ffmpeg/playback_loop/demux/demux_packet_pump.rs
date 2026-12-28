@@ -1419,7 +1419,7 @@ mod tests {
             read_index: 0,
             exact_seek_target_nsecs: 0,
             cache_pause_wait_nsecs: None,
-            streams,
+            streams: streams.into(),
         }
     }
 
