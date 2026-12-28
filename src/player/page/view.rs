@@ -19,6 +19,7 @@ impl Render for PlaybackPage {
             .zip(self.presentation.frame.source_size)
             .map(|(frame, source_size)| VideoFrameElement { frame, source_size });
         let status = self.current_status();
+        self.presentation.loading_log.observe(status.as_ref());
         let progress_bar_visible = self.progress_bar_visible();
         let toolbar_visible = self.overlay_toolbar_visible();
         if toolbar_visible {

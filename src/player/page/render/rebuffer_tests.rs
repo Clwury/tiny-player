@@ -63,6 +63,16 @@ fn output_rebuffer_shows_loading_over_retained_frame_until_output_actually_resum
     assert_eq!(cx.active_idle_sleep_preventions(), 0);
     page.read_with(cx, |page, _| {
         assert!(page.presentation.frame.current.is_some());
+        assert_eq!(
+            page.presentation
+                .loading_log
+                .current
+                .map(|(reasons, _)| reasons),
+            Some(LoadingReasons {
+                output: true,
+                ..Default::default()
+            })
+        );
         assert!(!page.session.timeline().paused_for_cache);
         assert!(!page.session.timeline().user_paused);
     });
@@ -102,7 +112,8 @@ fn output_rebuffer_shows_loading_over_retained_frame_until_output_actually_resum
     assert!(cx.debug_bounds("playback-loader").is_none());
     assert_eq!(cx.active_idle_sleep_preventions(), 1);
     page.read_with(cx, |page, _| {
-        assert!(page.presentation.frame.current.is_some())
+        assert!(page.presentation.frame.current.is_some());
+        assert!(page.presentation.loading_log.current.is_none());
     });
 }
 
@@ -118,7 +129,10 @@ fn cached_seek_frame_preservation_does_not_hide_a_real_output_stall() {
     };
     assert_eq!(
         playback_status(&timeline, true, false, None),
-        Some(PlaybackStatus::Loading)
+        Some(PlaybackStatus::Loading(LoadingReasons {
+            output: true,
+            ..Default::default()
+        }))
     );
     timeline.user_paused = true;
     assert_eq!(playback_status(&timeline, true, false, None), None);

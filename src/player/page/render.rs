@@ -3,9 +3,12 @@ use crate::ui::paint::device_bounds;
 
 use gpui::{Animation, AnimationExt as _, Transformation, percentage};
 
+mod loading;
+pub(super) use loading::{LoadingLog, LoadingReasons};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum PlaybackStatus {
-    Loading,
+    Loading(LoadingReasons),
     Error(SharedString),
 }
 
@@ -19,18 +22,8 @@ pub(super) fn playback_status(
         return Some(PlaybackStatus::Error(error.to_owned().into()));
     }
 
-    let waiting_for_seek =
-        timeline.pending_seek_position.is_some() && !timeline.pending_seek_keeps_frame;
-    let waiting_for_cache = timeline.paused_for_cache && !timeline.user_paused;
-    let waiting_for_output = timeline.output_rebuffering && !timeline.user_paused;
-    (switching_episode
-        || (!timeline.ended
-            && (timeline.buffering
-                || waiting_for_seek
-                || waiting_for_cache
-                || waiting_for_output
-                || !has_visible_frame)))
-        .then_some(PlaybackStatus::Loading)
+    let reasons = LoadingReasons::from_timeline(timeline, has_visible_frame, switching_episode);
+    (reasons != LoadingReasons::default()).then_some(PlaybackStatus::Loading(reasons))
 }
 
 pub(super) fn playback_loader(id: &'static str, size: Pixels, cx: &gpui::App) -> impl IntoElement {
@@ -50,7 +43,7 @@ pub(super) fn playback_loader(id: &'static str, size: Pixels, cx: &gpui::App) ->
 
 pub(super) fn render_playback_status(status: PlaybackStatus, cx: &gpui::App) -> impl IntoElement {
     let content = match status {
-        PlaybackStatus::Loading => {
+        PlaybackStatus::Loading(_) => {
             playback_loader("playback-loader", px(24.0), cx).into_any_element()
         }
         PlaybackStatus::Error(message) => div()
@@ -179,28 +172,32 @@ mod tests {
     #[test]
     fn playback_loader_tracks_first_frame_buffering_and_episode_switches() {
         let mut timeline = PlaybackTimelineState::default();
-        assert_eq!(
-            playback_status(&timeline, false, false, None),
-            Some(PlaybackStatus::Loading)
-        );
+        let missing = Some(PlaybackStatus::Loading(LoadingReasons {
+            missing_frame: true,
+            ..Default::default()
+        }));
+        assert_eq!(playback_status(&timeline, false, false, None), missing);
         timeline.loaded = true;
-        assert_eq!(
-            playback_status(&timeline, false, false, None),
-            Some(PlaybackStatus::Loading)
-        );
+        assert_eq!(playback_status(&timeline, false, false, None), missing);
         assert_eq!(playback_status(&timeline, true, false, None), None);
 
         timeline.buffering = true;
         assert_eq!(
             playback_status(&timeline, true, false, None),
-            Some(PlaybackStatus::Loading)
+            Some(PlaybackStatus::Loading(LoadingReasons {
+                buffering: true,
+                ..Default::default()
+            }))
         );
         timeline.buffering = false;
         timeline.ended = true;
         assert_eq!(playback_status(&timeline, false, false, None), None);
         assert_eq!(
             playback_status(&timeline, true, true, None),
-            Some(PlaybackStatus::Loading)
+            Some(PlaybackStatus::Loading(LoadingReasons {
+                switching_episode: true,
+                ..Default::default()
+            }))
         );
 
         let error = SharedString::from("加载视频失败：连接断开");
@@ -219,7 +216,10 @@ mod tests {
         };
         assert_eq!(
             playback_status(&timeline, true, false, None),
-            Some(PlaybackStatus::Loading)
+            Some(PlaybackStatus::Loading(LoadingReasons {
+                seek: true,
+                ..Default::default()
+            }))
         );
 
         timeline.pending_seek_keeps_frame = true;
@@ -236,7 +236,10 @@ mod tests {
         };
         assert_eq!(
             playback_status(&timeline, true, false, None),
-            Some(PlaybackStatus::Loading)
+            Some(PlaybackStatus::Loading(LoadingReasons {
+                cache: true,
+                ..Default::default()
+            }))
         );
 
         timeline.user_paused = true;
@@ -271,7 +274,10 @@ mod tests {
 
         cx.update(theme::init);
         let (view, cx) = cx.add_window_view(|_, _| StatusPreview {
-            status: PlaybackStatus::Loading,
+            status: PlaybackStatus::Loading(LoadingReasons {
+                missing_frame: true,
+                ..Default::default()
+            }),
             has_video_frame: false,
         });
         for selection in theme::ColorTheme::ALL {
