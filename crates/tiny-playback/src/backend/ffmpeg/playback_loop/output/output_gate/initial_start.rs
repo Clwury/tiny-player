@@ -681,8 +681,29 @@ fn publish_initial_video_for_audio_commit(
     buffered_reporter: &mut BufferedReporter,
     scheduler: &mut PlaybackScheduler,
 ) -> InitialVideoPublishResult {
+    // Admission to VO happens before libplacebo renders the first frame. Keep
+    // the staged PCM and reuse the bounded VO retry until the UI receives it.
+    // Never depend on presenter feedback for a headless or hidden consumer.
+    let waiting_for_presenter = || {
+        #[cfg(target_os = "linux")]
+        {
+            let now = Instant::now();
+            !control.is_user_paused()
+                && now.saturating_duration_since(transaction.audio_start_due_at)
+                    < std::time::Duration::from_millis(450)
+                && transaction.hard_deadline_at.saturating_duration_since(now)
+                    > std::time::Duration::from_millis(50)
+                && vo_queue.waiting_for_first_presentation(session_id)
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
+    };
     if output_scheduler.first_frame_presented {
-        return InitialVideoPublishResult::AlreadyPublished;
+        return if waiting_for_presenter() {
+            InitialVideoPublishResult::WouldBlock
+        } else {
+            InitialVideoPublishResult::AlreadyPublished
+        };
     }
     let Some((first_video_nsecs, _)) = output_scheduler.scheduled_video_queue.range_nsecs() else {
         return InitialVideoPublishResult::MissingAnchor;
@@ -758,10 +779,12 @@ fn publish_initial_video_for_audio_commit(
         }
     }
 
-    if output_scheduler.first_frame_presented {
-        InitialVideoPublishResult::Published(presented_video_frames)
-    } else {
+    if !output_scheduler.first_frame_presented {
         InitialVideoPublishResult::MissingAnchor
+    } else if waiting_for_presenter() {
+        InitialVideoPublishResult::WouldBlock
+    } else {
+        InitialVideoPublishResult::Published(presented_video_frames)
     }
 }
 

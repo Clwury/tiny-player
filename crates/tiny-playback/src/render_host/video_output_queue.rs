@@ -224,6 +224,17 @@ impl VideoOutputQueue {
         state.presenter_wakeup = Some(wakeup);
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn waiting_for_first_presentation(&self, session_id: PlaybackSessionId) -> bool {
+        let state = self.inner.lock().expect("video output queue poisoned");
+        state.active_session_id == session_id
+            && state.presentation_sequence == 0
+            && state
+                .presenter_wakeup
+                .as_ref()
+                .is_some_and(|w| w.strong_count() > 0)
+    }
+
     pub(crate) fn wake_presenter(&self) {
         let wakeup = self
             .inner

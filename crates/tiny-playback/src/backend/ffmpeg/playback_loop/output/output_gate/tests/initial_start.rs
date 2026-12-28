@@ -1636,6 +1636,22 @@ fn seek_prefill_appends_across_logged_short_pts_gap_without_losing_pcm() {
 
 #[test]
 fn exact_165_266_seek_stages_audio_before_video_publish_and_enters_playing() {
+    check_first_video_commit(false, false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cold_presenter_preserves_prepared_audio_until_first_frame_is_delivered() {
+    check_first_video_commit(true, false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unresponsive_presenter_cannot_hold_audio_past_startup_budget() {
+    check_first_video_commit(true, true);
+}
+
+fn check_first_video_commit(register: bool, expired: bool) {
     const VIDEO_TARGET_NSECS: u64 = 165_266_666_667;
     const AUDIO_TARGET_NSECS: u64 = 165_279_637_171;
     const NEXT_VIDEO_NSECS: u64 = 165_333_333_333;
@@ -1671,11 +1687,16 @@ fn exact_165_266_seek_stages_audio_before_video_publish_and_enters_playing() {
         VIDEO_TARGET_NSECS,
         AUDIO_TARGET_NSECS,
         seek_generation,
-        Instant::now() - Duration::from_millis(100),
+        Instant::now() - Duration::from_millis(if expired { 600 } else { 100 }),
     );
 
     let vo_queue = VideoOutputQueue::default();
     vo_queue.begin_session(session_id);
+    let listener: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    if register {
+        vo_queue.set_presenter_wakeup(Arc::downgrade(&listener));
+    }
+    let mut acknowledged = false;
     let frame_presented = AtomicBool::new(false);
     let mut position_reporter = PositionReporter::default();
     let (event_tx, event_rx) = mpsc::channel();
@@ -1685,7 +1706,7 @@ fn exact_165_266_seek_stages_audio_before_video_publish_and_enters_playing() {
     let mut scheduler = PlaybackScheduler::new(VIDEO_TARGET_NSECS);
 
     let status = retry_initial_prefill(|| {
-        service_initial_video_clock_until_audio_start(
+        let status = service_initial_video_clock_until_audio_start(
             &mut output_scheduler,
             &output,
             None,
@@ -1702,9 +1723,20 @@ fn exact_165_266_seek_stages_audio_before_video_publish_and_enters_playing() {
             &mut current_start_position_nsecs,
             &mut scheduler,
         )
-        .expect("exact seek initial transaction commits")
+        .expect("exact seek initial transaction commits");
+        if register && !expired && !acknowledged && frame_presented.load(Ordering::Acquire) {
+            assert_eq!(status, OutputGateResumeStatus::Waiting);
+            assert!(!output.stream_active());
+            assert_eq!(vo_queue.snapshot().queued_frames, 1);
+            assert!(output_scheduler.initial_audio_prepare_token().is_some());
+            acknowledged =
+                vo_queue.record_presentation(vo_queue.presentation_identity(), VIDEO_TARGET_NSECS);
+        }
+        status
     });
 
+    assert_eq!(acknowledged, register && !expired);
+    assert_eq!(vo_queue.snapshot().queued_frames, 1);
     assert_eq!(status, OutputGateResumeStatus::Resumed);
     assert_eq!(
         output_scheduler.snapshot().state,
