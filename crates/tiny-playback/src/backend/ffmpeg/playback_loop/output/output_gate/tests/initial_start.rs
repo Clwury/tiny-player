@@ -974,11 +974,10 @@ fn startup_output_housekeeping_is_generation_driven_and_periodically_bounded() {
     );
 }
 
-#[test]
-fn identical_initial_sync_state_is_suppressed_and_summarized_every_500ms() {
-    let mut scheduler = PlaybackOutputScheduler::new();
-    let now = Instant::now();
-    let observation = InitialSyncLogObservation {
+fn initial_sync_observation() -> InitialSyncLogObservation {
+    InitialSyncLogObservation {
+        seek_generation: 1,
+        prefetch_target_nsecs: Some(1_000_000_000),
         target_nsecs: 184_700_000_000,
         first_video_nsecs: Some(184_700_000_000),
         first_audio_nsecs: Some(184_714_739_000),
@@ -988,8 +987,81 @@ fn identical_initial_sync_state_is_suppressed_and_summarized_every_500ms() {
         demux_min_nsecs: Some(33_333_333),
         blocked_on: "insufficient_lookahead",
         due_kind: OutputServiceDemand::PeriodicProbe,
-    };
+    }
+}
 
+#[test]
+fn initial_sync_samples_queue_growth_without_hiding_reason_changes() {
+    let mut scheduler = PlaybackOutputScheduler::new();
+    let now = Instant::now();
+    let mut observation = initial_sync_observation();
+    observation.blocked_on = "demux_cache";
+    scheduler.observe_initial_sync_log(observation, now);
+    for i in 1..50 {
+        scheduler.note_output_housekeeping_change();
+        observation.decoded_audio_nsecs = Some(i * 10_000_000);
+        observation.demux_min_nsecs = Some(i * 10_000_000);
+        observation.due_kind = OutputServiceDemand::OutputStateChanged;
+        assert_eq!(
+            scheduler.observe_initial_sync_log(observation, now + Duration::from_millis(i * 10)),
+            InitialSyncLogDecision::Suppressed
+        );
+    }
+    assert_eq!(
+        scheduler.observe_initial_sync_log(observation, now + Duration::from_millis(500)),
+        InitialSyncLogDecision::Summary {
+            repeated_observations: 50
+        }
+    );
+    observation.blocked_on = "none";
+    assert!(matches!(
+        scheduler.observe_initial_sync_log(observation, now + Duration::from_millis(501)),
+        InitialSyncLogDecision::Changed { .. }
+    ));
+}
+
+#[test]
+fn initial_sync_timing_tracks_reasons_and_resets_on_repeated_seeks() {
+    let mut scheduler = PlaybackOutputScheduler::new();
+    let start = Instant::now();
+    let mut observation = initial_sync_observation();
+    observation.first_video_nsecs = None;
+    observation.blocked_on = "no_video_frame";
+    scheduler.observe_initial_sync_log(observation, start);
+    let mut now = start + Duration::from_millis(187);
+    observation.first_video_nsecs = Some(observation.target_nsecs);
+    observation.blocked_on = "demux_cache";
+    scheduler.observe_initial_sync_log(observation, now);
+    let waiting = now;
+    for step in 0..3 {
+        now += Duration::from_millis(117);
+        match step {
+            0 => observation.first_audio_nsecs = None,
+            1 => observation.prefetch_target_nsecs = Some(750_000_000),
+            _ => observation.first_audio_nsecs = Some(observation.target_nsecs),
+        }
+        assert!(matches!(
+            scheduler.observe_initial_sync_log(observation, now),
+            InitialSyncLogDecision::Changed { .. }
+        ));
+        let state = scheduler.initial_sync_log_state.unwrap();
+        assert_eq!((state.started_at, state.reason_since), (start, waiting));
+    }
+    observation.seek_generation += 1;
+    scheduler.observe_initial_sync_log(observation, now);
+    let state = scheduler.initial_sync_log_state.unwrap();
+    assert_eq!((state.started_at, state.reason_since), (now, now));
+    observation.target_nsecs += 1;
+    now += Duration::from_millis(5);
+    scheduler.observe_initial_sync_log(observation, now);
+    assert_eq!(scheduler.initial_sync_log_state.unwrap().started_at, now);
+}
+
+#[test]
+fn identical_initial_sync_state_is_suppressed_and_summarized_every_500ms() {
+    let mut scheduler = PlaybackOutputScheduler::new();
+    let now = Instant::now();
+    let observation = initial_sync_observation();
     assert_eq!(
         scheduler.observe_initial_sync_log(observation, now),
         InitialSyncLogDecision::Changed {
@@ -1007,11 +1079,23 @@ fn identical_initial_sync_state_is_suppressed_and_summarized_every_500ms() {
         }
     );
 
+    // Housekeeping is also triggered by normal packet progress. A real seek
+    // generation change must still be logged even if its target is identical.
     scheduler.note_output_housekeeping_change();
-    assert!(matches!(
+    assert_eq!(
         scheduler.observe_initial_sync_log(observation, now + Duration::from_millis(501)),
-        InitialSyncLogDecision::Changed { .. }
-    ));
+        InitialSyncLogDecision::Suppressed
+    );
+    let next = InitialSyncLogObservation {
+        seek_generation: 2,
+        ..observation
+    };
+    assert_eq!(
+        scheduler.observe_initial_sync_log(next, now + Duration::from_millis(502)),
+        InitialSyncLogDecision::Changed {
+            suppressed_repeats: 0
+        }
+    );
 }
 
 #[test]

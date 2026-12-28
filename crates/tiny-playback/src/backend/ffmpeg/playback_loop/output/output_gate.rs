@@ -295,6 +295,8 @@ impl OutputServiceDemand {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::backend::ffmpeg::playback_loop::output_gate) struct InitialSyncLogObservation {
+    pub(in crate::backend::ffmpeg::playback_loop::output_gate) seek_generation: u64,
+    pub(in crate::backend::ffmpeg::playback_loop::output_gate) prefetch_target_nsecs: Option<u64>,
     pub(in crate::backend::ffmpeg::playback_loop::output_gate) target_nsecs: u64,
     pub(in crate::backend::ffmpeg::playback_loop::output_gate) first_video_nsecs: Option<u64>,
     pub(in crate::backend::ffmpeg::playback_loop::output_gate) first_audio_nsecs: Option<u64>,
@@ -306,6 +308,12 @@ pub(in crate::backend::ffmpeg::playback_loop::output_gate) struct InitialSyncLog
     pub(in crate::backend::ffmpeg::playback_loop::output_gate) due_kind: OutputServiceDemand,
 }
 
+impl InitialSyncLogObservation {
+    fn same_attempt(&self, next: &Self) -> bool {
+        self.seek_generation == next.seek_generation && self.target_nsecs == next.target_nsecs
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::backend::ffmpeg::playback_loop::output_gate) enum InitialSyncLogDecision {
     Changed { suppressed_repeats: u64 },
@@ -315,8 +323,9 @@ pub(in crate::backend::ffmpeg::playback_loop::output_gate) enum InitialSyncLogDe
 
 #[derive(Clone, Copy, Debug)]
 struct InitialSyncLogState {
+    started_at: Instant,
+    reason_since: Instant,
     observation: InitialSyncLogObservation,
-    output_generation: u64,
     last_logged_at: Instant,
     suppressed_repeats: u64,
 }

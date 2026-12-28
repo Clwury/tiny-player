@@ -46,6 +46,23 @@ cargo run -p tiny-playback --locked --example headless -- /path/to/video.avi
 才结束等待。内部音频重对齐或解码恢复取消旧的再缓冲等待时，即使保留会话 ID，
 也会通知播放页清除该等待；用户跳转更换会话时按新会话重新上报状态，播放结束或失败时清除等待。
 
+## 起播音画同步等待
+
+在调试日志中查找 `FFmpeg output gate initial-sync decision`，按 `session_id`、
+`seek_generation` 和 `target` 区分各次尝试。`sync_elapsed_ms` 从本次首次检查音画同步条件
+开始计时，`reason_elapsed_ms` 表示当前 `blocked_on` 已持续多久。原因改变时，
+`previous_reason` 和 `previous_reason_ms` 给出前一段等待及其时长。计时使用单调时钟，
+调度器重置或跳转代次、目标变化时重新开始。取消时最后一段等待可能没有结束记录。
+
+例如，`no_video_frame` 表示输出队列还没有可用画面，期间可能正在下载、解封装或解码。
+随后出现 `demux_cache` 表示正在等待缓存条件满足，可对照 `initial_prefetch_target_ms`
+和以纳秒计的 `demux_min`。`none` 表示允许开始音画提交，首帧渲染仍需查看展示器日志。
+这些时间只覆盖输出端的观察区间，不能直接当作点击到首帧耗时。
+
+等待原因、音视频起点、预取目标或跳转代次改变时立即记录。仅缓冲量、唤醒来源或
+`output_generation` 变化时，每隔至少 500 ms 汇总一次，使用当次检查的最新值。
+音频包入队也会更新 `output_generation`，不能用它统计跳转次数。
+
 ## Demux 慢读日志
 
 `av_read_frame` 单次耗时达到 200 ms 时记录慢读事件。`read_phase` 区分 `startup`、
