@@ -87,18 +87,8 @@ impl LibplaceboToneMapper {
         }
         frame.crop = rect_for_size(size);
 
-        let RawVideoPlanes::Owned(planes) = &input.planes;
-        for (plane_index, plane) in planes.iter().enumerate() {
-            unsafe {
-                self.upload_source_plane(
-                    &mut frame,
-                    input,
-                    size,
-                    plane_index,
-                    &plane.data,
-                    plane.stride,
-                )?;
-            }
+        for plane_index in 0..input.planes.len() {
+            unsafe { self.upload_source_plane(&mut frame, input, size, plane_index)? };
         }
         unsafe { apply_chroma_location(&mut frame, input.format, input.chroma_site) };
 
@@ -292,8 +282,6 @@ impl LibplaceboToneMapper {
         input: &RawVideoFrame,
         size: RenderSize,
         plane_index: usize,
-        data: &[u8],
-        stride: usize,
     ) -> Result<()> {
         let layout = input
             .format
@@ -307,8 +295,11 @@ impl LibplaceboToneMapper {
         plane_data.component_size[..layout.components].fill(input.format.component_size());
         plane_data.component_map = layout.component_map;
         plane_data.pixel_stride = layout.pixel_stride;
+        // No asynchronous upload callback is set. The input owns the pixels
+        // until pl_upload_plane returns, including for padded FFmpeg planes.
+        let (data, stride) = input.planes.plane(plane_index);
         plane_data.row_stride = stride;
-        plane_data.pixels = data.as_ptr().cast::<c_void>();
+        plane_data.pixels = data.cast::<c_void>();
 
         let mut out_plane = unsafe { mem::zeroed::<ffi::pl_plane>() };
         if !unsafe {

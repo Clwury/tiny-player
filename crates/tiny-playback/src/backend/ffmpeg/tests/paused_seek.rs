@@ -113,7 +113,9 @@ fn assert_target_frame(frame: &DecodedFrame, position_seconds: f64) {
             panic!("software fixture must produce a raw video frame");
         };
         assert_eq!(raw.format, RawVideoFormat::I420);
-        let RawVideoPlanes::Owned(planes) = &raw.planes;
+        let RawVideoPlanes::Owned(planes) = &raw.planes else {
+            panic!("software frames must not retain decoder buffers");
+        };
         assert_eq!(planes[0].data[0], expected_luma);
         assert_eq!(planes[1].data[0], 128);
         assert_eq!(planes[2].data[0], 128);

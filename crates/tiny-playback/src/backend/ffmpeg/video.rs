@@ -38,7 +38,7 @@ pub(super) struct VideoFrameConvertContext {
     #[cfg(not(target_os = "macos"))]
     vulkan_device: Option<Arc<VulkanDecodeDevice>>,
     #[cfg(not(target_os = "macos"))]
-    vulkan_frame_source: VulkanFrameSource,
+    pub(super) hardware_backend: Option<crate::HardwareDecodeBackend>,
     mapped_surface_counter: Option<Arc<AtomicUsize>>,
 }
 
@@ -52,13 +52,7 @@ impl VideoFrameConvertContext {
             vulkan_device: decoder.vulkan_device(),
             mapped_surface_counter: decoder.mapped_surface_counter(),
             #[cfg(not(target_os = "macos"))]
-            vulkan_frame_source: if decoder.hardware_decode_backend()
-                == Some(crate::HardwareDecodeBackend::VaapiVulkan)
-            {
-                VulkanFrameSource::VaapiMapping
-            } else {
-                VulkanFrameSource::DecoderPool
-            },
+            hardware_backend: decoder.hardware_decode_backend(),
         }
     }
 
@@ -71,7 +65,7 @@ impl VideoFrameConvertContext {
             #[cfg(not(target_os = "macos"))]
             vulkan_device: None,
             #[cfg(not(target_os = "macos"))]
-            vulkan_frame_source: VulkanFrameSource::DecoderPool,
+            hardware_backend: None,
             mapped_surface_counter: None,
         }
     }
@@ -227,7 +221,11 @@ impl VideoFrameConverter {
                 frame,
                 context.vulkan_device(),
                 sw_format,
-                context.vulkan_frame_source,
+                if context.hardware_backend == Some(crate::HardwareDecodeBackend::VaapiVulkan) {
+                    VulkanFrameSource::VaapiMapping
+                } else {
+                    VulkanFrameSource::DecoderPool
+                },
                 dovi_metadata,
             )?;
             log_video_frame_color_metadata(
@@ -250,9 +248,13 @@ impl VideoFrameConverter {
             });
         }
         #[cfg(not(target_os = "macos"))]
-        if let Some(raw) =
-            raw_video_frame_from_av_frame(frame, size, dovi_metadata, &self.buffer_pool)?
-        {
+        if let Some(raw) = raw_video_frame_from_av_frame(
+            frame,
+            size,
+            dovi_metadata,
+            &self.buffer_pool,
+            context.hardware_backend,
+        )? {
             log_video_frame_color_metadata(
                 frame_count,
                 "raw",
@@ -381,6 +383,7 @@ pub(super) fn raw_video_frame_from_av_frame(
     size: RenderSize,
     dovi_metadata: Option<DoviFrameMetadata>,
     buffer_pool: &FrameBufferPool,
+    hardware_backend: Option<crate::HardwareDecodeBackend>,
 ) -> std::result::Result<Option<RawVideoFrame>, String> {
     let Some(format) = ffmpeg_raw_video_format(unsafe { (*frame).format }) else {
         return Ok(None);
@@ -397,7 +400,18 @@ pub(super) fn raw_video_frame_from_av_frame(
     let color = frame_color(frame, dovi_metadata.as_ref(), ffmpeg_dovi.as_ref());
     let range = frame_range(frame);
     let chroma_site = frame_chroma_site(frame);
-    let planes = copy_raw_video_planes(frame, format, size, buffer_pool)?;
+    // Retain only independent VA-API downloads. Software decoders may need
+    // their own frame pools back before the presentation queue drains.
+    let planes = if hardware_backend == Some(crate::HardwareDecodeBackend::Vaapi)
+        && can_share_copyback(frame, format, size)?
+    {
+        RawVideoPlanes::Copyback {
+            frame: FfmpegFrameRef::new_ref(frame).map_err(|error| error.to_string())?,
+            plane_count: format.plane_count(),
+        }
+    } else {
+        RawVideoPlanes::Owned(copy_raw_video_planes(frame, format, size, buffer_pool)?)
+    };
     let metadata = dynamic_metadata(dovi_metadata, ffmpeg_dovi);
 
     Ok(Some(RawVideoFrame {
@@ -406,7 +420,7 @@ pub(super) fn raw_video_frame_from_av_frame(
         range,
         chroma_site,
         metadata,
-        planes: RawVideoPlanes::Owned(planes),
+        planes,
     }))
 }
 
@@ -422,6 +436,44 @@ pub(super) fn ffmpeg_raw_video_format(format: c_int) -> Option<RawVideoFormat> {
     } else {
         None
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn can_share_copyback(
+    frame: *mut ffi::AVFrame,
+    format: RawVideoFormat,
+    size: RenderSize,
+) -> Result<bool, String> {
+    let source = unsafe { &*frame };
+    if !source.hw_frames_ctx.is_null() || source.buf[0].is_null() {
+        return Ok(false);
+    }
+    let mut share = true;
+    for index in 0..format.plane_count() {
+        let layout = format
+            .plane_layout(size, index)
+            .map_err(|e| e.to_string())?;
+        let stride =
+            usize::try_from(source.linesize[index]).map_err(|_| "FFmpeg raw 视频帧 stride 无效")?;
+        if stride < layout.row_len {
+            return Err("FFmpeg raw 视频帧 stride 小于行宽".to_string());
+        }
+        // A visible plane may start inside a padded or shared allocation.
+        // Check its last visible byte even when we have to repack the rows.
+        let buffer = unsafe { ffi::av_frame_get_plane_buffer(frame, index as c_int).as_ref() }
+            .ok_or("FFmpeg 回传帧缺少平面缓冲区")?;
+        let end = source.data[index]
+            .addr()
+            .checked_sub(buffer.data.addr())
+            .and_then(|offset| offset.checked_add(stride.checked_mul(layout.height as usize - 1)?))
+            .and_then(|last| last.checked_add(layout.row_len));
+        if end.is_none_or(|end| end > buffer.size) {
+            return Err("FFmpeg 回传帧平面超出缓冲区".to_string());
+        }
+        // libplacebo requires row strides in whole pixels.
+        share &= stride.is_multiple_of(layout.pixel_stride);
+    }
+    Ok(share)
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -5,12 +5,32 @@ use super::{PooledBytes, RenderSize};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RawVideoPlanes {
     Owned(Vec<RawVideoPlane>),
+    #[cfg(not(target_os = "macos"))]
+    Copyback {
+        frame: super::FfmpegFrameRef,
+        plane_count: usize,
+    },
 }
 
 impl RawVideoPlanes {
     pub(crate) fn len(&self) -> usize {
         match self {
             Self::Owned(planes) => planes.len(),
+            #[cfg(not(target_os = "macos"))]
+            Self::Copyback { plane_count, .. } => *plane_count,
+        }
+    }
+
+    /// The pointer is valid while `self` is alive. Row padding in FFmpeg
+    /// buffers may be uninitialized, so do not expose it as a byte slice.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn plane(&self, index: usize) -> (*const u8, usize) {
+        match self {
+            Self::Owned(planes) => (planes[index].data.as_ptr(), planes[index].stride),
+            Self::Copyback { frame, .. } => {
+                let frame = unsafe { &*frame.as_ptr() };
+                (frame.data[index], frame.linesize[index] as usize)
+            }
         }
     }
 }

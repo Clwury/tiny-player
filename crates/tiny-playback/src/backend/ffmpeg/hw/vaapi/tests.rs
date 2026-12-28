@@ -116,16 +116,15 @@ fn vaapi_copyback_preserves_bit_depth_hdr_properties_and_visible_crop() {
             );
         }
         let mut converter = VideoFrameConverter::new(FrameBufferPool::default());
-        let converted = converter
-            .convert_with_context(
-                &VideoFrameConvertContext::new_for_test(RenderSize {
-                    width: 60,
-                    height: 48,
-                }),
-                ptr,
-                None,
-            )
-            .unwrap();
+        let mut context = VideoFrameConvertContext::new_for_test(RenderSize {
+            width: 60,
+            height: 48,
+        });
+        context.hardware_backend = Some(crate::HardwareDecodeBackend::Vaapi);
+        let converted = converter.convert_with_context(&context, ptr, None).unwrap();
+        let (data, linesize) = unsafe { ((*ptr).data, (*ptr).linesize) };
+        drop(downloaded);
+        drop(hardware);
         assert!(converted.key_frame);
         assert_eq!(
             converted.size,
@@ -141,25 +140,73 @@ fn vaapi_copyback_preserves_bit_depth_hdr_properties_and_visible_crop() {
         assert_eq!(raw.color, FrameColor::Hdr10Bt2020);
         assert_eq!(raw.range, RawVideoRange::Limited);
         assert_eq!(raw.chroma_site, RawVideoChromaSite::Left);
-        let RawVideoPlanes::Owned(planes) = raw.planes;
-        for (index, plane) in planes.iter().enumerate() {
+        assert!(matches!(raw.planes, RawVideoPlanes::Copyback { .. }));
+        assert_eq!(raw.planes.len(), expected.plane_count());
+        for index in 0..expected.plane_count() {
             let layout = expected.plane_layout(converted.size, index).unwrap();
-            assert_eq!(plane.stride, layout.row_len);
-            assert_eq!(plane.data.len(), layout.row_len * layout.height as usize);
-            match expected {
-                RawVideoFormat::Nv12 => assert!(plane.data.iter().all(|value| *value == 128)),
-                RawVideoFormat::P010Le => assert!(
-                    plane
-                        .data
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .all(|sample| u16::from_le_bytes(*sample) == 513 << 6)
-                ),
-                _ => unreachable!(),
+            let (pixels, stride) = raw.planes.plane(index);
+            assert_eq!(pixels, data[index].cast_const());
+            assert_eq!(stride, linesize[index] as usize);
+            assert!(stride > layout.row_len);
+            for row in 0..layout.height as usize {
+                let bytes =
+                    unsafe { slice::from_raw_parts(pixels.add(row * stride), layout.row_len) };
+                match expected {
+                    RawVideoFormat::Nv12 => assert!(bytes.iter().all(|value| *value == 128)),
+                    RawVideoFormat::P010Le => assert!(
+                        bytes
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .all(|sample| u16::from_le_bytes(*sample) == 513 << 6)
+                    ),
+                    _ => unreachable!(),
+                }
             }
         }
     }
+}
+
+#[test]
+fn vaapi_copyback_repacks_odd_chroma_stride_and_rejects_a_truncated_plane() {
+    let mut frame = AvFrame::new().unwrap();
+    let ptr = frame.as_mut_ptr();
+    unsafe {
+        let frame = &mut *ptr;
+        frame.format = ffi::AVPixelFormat::AV_PIX_FMT_NV12 as i32;
+        frame.width = 4;
+        frame.height = 4;
+        // Four luma rows followed by two UV rows with one padding byte between them.
+        frame.buf[0] = ffi::av_buffer_allocz(16 + 5 + 4);
+        assert!(!frame.buf[0].is_null());
+        frame.data[0] = (*frame.buf[0]).data;
+        frame.data[1] = frame.data[0].add(16);
+        frame.linesize[0] = 4;
+        frame.linesize[1] = 5;
+        *frame.data[1].add(5) = 123;
+    }
+    let mut context = VideoFrameConvertContext::new_for_test(RenderSize {
+        width: 4,
+        height: 4,
+    });
+    context.hardware_backend = Some(crate::HardwareDecodeBackend::Vaapi);
+    let mut converter = VideoFrameConverter::new(FrameBufferPool::default());
+    let converted = converter.convert_with_context(&context, ptr, None).unwrap();
+    let FramePixels::RawVideo(raw) = converted.pixels else {
+        panic!()
+    };
+    let RawVideoPlanes::Owned(planes) = raw.planes else {
+        panic!()
+    };
+    assert_eq!(planes[1].stride, 4);
+    assert_eq!(planes[1].data[4], 123);
+
+    // A whole-pixel stride now puts the last visible byte past the buffer.
+    unsafe { (*ptr).linesize[1] = 6 };
+    let error = converter
+        .convert_with_context(&context, ptr, None)
+        .unwrap_err();
+    assert!(error.contains("超出缓冲区"), "{error}");
 }
 
 #[test]
