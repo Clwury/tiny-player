@@ -111,9 +111,16 @@ impl PlaybackPipelineSnapshot {
                 PrestartAudioOwnership::CollectingEmpty
                     | PrestartAudioOwnership::PreparedCurrentEpoch
             );
+        let needs_prefetch = context.subtitle_pipeline.needs_prefetch();
         let scheduled_video_queue_limit_reached = context
             .output_scheduler
-            .scheduled_video_queue_limit_reached(context.subtitle_pipeline.needs_prefetch());
+            .scheduled_video_queue_limit_reached(needs_prefetch);
+        let (scheduled_video_frames, copyback_budget_reached) =
+            VideoOutputResourcePressure::scheduled_usage(
+                &context.output_scheduler.scheduled_video_queue,
+                context.video_decode_pipeline.info().hardware_decode_backend,
+                needs_prefetch,
+            );
         let video_frame_prepare_snapshot = context
             .video_frame_prepare_worker
             .map(VideoFramePrepareWorker::snapshot);
@@ -131,7 +138,8 @@ impl PlaybackPipelineSnapshot {
                 context.video_decode_pipeline.info(),
             ),
             video_output_resource_pressure(VideoOutputResourcePressure {
-                scheduled_video_frames: context.output_scheduler.scheduled_video_queue_len(),
+                scheduled_video_frames,
+                copyback_budget_reached,
                 decoded_video_frames: video_decode_snapshot.queued_frames,
                 submitted_not_consumed_video_packets: video_decode_snapshot
                     .submitted_not_consumed_packets,
