@@ -17,8 +17,9 @@ fn tail_state() -> HttpRingCacheState {
 }
 
 fn dispatch_tail(state: &mut HttpRingCacheState, offset: u64) -> u64 {
+    state.note_seek_offset(offset, HttpCacheRangeKind::TailMetadataProbe);
     state.side_read_demand = Some(offset);
-    assert!(state.request_side_download_at(offset, HttpCacheRangeKind::TailMetadataProbe));
+    assert!(state.queue_read_miss_at(offset));
     let request = state.take_side_download_request().unwrap();
     assert!(request.contains(offset));
     request.offset
@@ -42,6 +43,26 @@ fn tiny_tail_probe_retains_the_adjacent_index_for_a_later_playback_seek() {
         state.splice_retained_playback_at_active_end(index),
         Some(end)
     );
+}
+
+#[test]
+fn split_tail_response_survives_the_gap_between_avio_reads() {
+    let mut state = tail_state();
+    state.set_reader_offset(state.next_offset);
+    let end = 4_000_000;
+    let start = dispatch_tail(&mut state, end - 670);
+    let request = state.side_download_active[0];
+    assert!(state.append_retained_at(start, &[7; 16 * 1024 - 200], request.range_kind));
+    // A partial AVIO read drops its demand before the next read of the suffix.
+    state.side_read_demand = None;
+    state.maintain_side_downloads(Instant::now());
+    assert_eq!(state.side_download_active, [request]);
+    state.side_read_demand = Some(end - 200);
+    assert!(!state.queue_read_miss_at(end - 200));
+    assert!(state.side_download_requests.is_empty());
+    state.side_read_demand = Some(100_000);
+    state.maintain_side_downloads(Instant::now());
+    assert!(state.side_download_active.is_empty());
 }
 
 #[test]

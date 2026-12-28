@@ -6,6 +6,8 @@ use super::{HttpCacheRangeKind, HttpRingCacheState, SideDownloadError, SideDownl
 
 const SIDE_DOWNLOAD_WAIT_LIMIT: Duration = Duration::from_secs(30);
 const MAX_SIDE_DOWNLOAD_ERRORS: usize = 16;
+const TAIL_WINDOW: u64 = 16 * 1024;
+const SMALL_TAIL_PROBE: u64 = 4 * 1024;
 
 impl HttpRingCacheState {
     pub(in crate::backend::ffmpeg::avio::cache) fn begin_metadata_probe(&mut self) {
@@ -235,6 +237,17 @@ impl HttpRingCacheState {
         self.side_download_active.retain(|request| {
             demand.is_some_and(|offset| request.contains(offset))
                 || (prefetch_allowed && !demand_queued)
+                // AVIO drops demand between partial reads. Keep the last few
+                // bytes of a split tail response until a new demand preempts it.
+                || (demand.is_none()
+                    && self.metadata_probe_active
+                    && request.range_kind == HttpCacheRangeKind::TailMetadataProbe
+                    && Some(request.end_offset) == self.content_len
+                    && request.end_offset - request.offset == TAIL_WINDOW
+                    && self.retained_ranges.iter().any(|range| {
+                        range.base_offset <= request.offset
+                            && range.next_offset > request.end_offset - SMALL_TAIL_PROBE
+                    }))
         });
     }
 
@@ -242,19 +255,17 @@ impl HttpRingCacheState {
     // Widen only at dispatch, after clipping the original demand. Never turn
     // an overlap in the optional prefix into a gap before the wanted byte.
     fn tail_probe_start(&self, request: SideDownloadRequest) -> u64 {
-        const WINDOW: u64 = 16 * 1024;
-        const MAX_PROBE: u64 = 4 * 1024;
         let end = request.end_offset;
         if request.range_kind != HttpCacheRangeKind::TailMetadataProbe
             || !self.metadata_probe_active
             || self.content_len != Some(end)
-            || end <= WINDOW
-            || end - request.offset > MAX_PROBE
-            || self.side_range_request_bytes(request.range_kind) < WINDOW
+            || end <= TAIL_WINDOW
+            || end - request.offset > SMALL_TAIL_PROBE
+            || self.side_range_request_bytes(request.range_kind) < TAIL_WINDOW
         {
             return request.offset;
         }
-        let start = end - WINDOW;
+        let start = end - TAIL_WINDOW;
         let overlaps = |a, b| a < request.offset && b > start && a < b;
         if self.cached_byte_ranges().any(|(a, b)| overlaps(a, b))
             || self
