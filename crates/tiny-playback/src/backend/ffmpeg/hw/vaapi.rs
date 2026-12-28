@@ -5,6 +5,8 @@ use super::ffmpeg_error;
 use crate::backend::ffmpeg::AvFrame;
 
 #[cfg(target_os = "linux")]
+mod direct_read;
+#[cfg(target_os = "linux")]
 pub(super) mod vulkan;
 
 #[cfg(any(target_os = "linux", all(test, not(target_os = "macos"))))]
@@ -76,18 +78,24 @@ pub(in crate::backend::ffmpeg) fn download_vaapi_frame(
 ) -> Result<AvFrame, String> {
     download_frame_with(frame, |destination, source| unsafe {
         #[cfg(target_os = "linux")]
-        if let Some(upload) = upload
-            && upload.prepare(destination, source)
         {
-            let format = (*destination).format;
-            let result = ffi::av_hwframe_transfer_data(destination, source, 0);
-            if result >= 0 {
-                return result;
+            let pooled = upload.is_some_and(|link| link.prepare(destination, source));
+            if std::env::var_os("TINY_PLAYER_VAAPI_DIRECT_READ").as_deref() == Some("1".as_ref())
+                && direct_read::try_read(destination, source)
+            {
+                return 0;
             }
-            // A driver may reject the supplied layout. Retry the regular
-            // FFmpeg allocation without changing the requested bit depth.
-            ffi::av_frame_unref(destination);
-            (*destination).format = format;
+            if pooled {
+                let format = (*destination).format;
+                let result = ffi::av_hwframe_transfer_data(destination, source, 0);
+                if result >= 0 {
+                    return result;
+                }
+                // A driver may reject the supplied layout. Retry the regular
+                // FFmpeg allocation without changing the requested bit depth.
+                ffi::av_frame_unref(destination);
+                (*destination).format = format;
+            }
         }
         ffi::av_hwframe_transfer_data(destination, source, 0)
     })
