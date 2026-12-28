@@ -238,6 +238,40 @@ impl HttpRingCacheState {
         });
     }
 
+    // A small EOF probe can be followed by a backwards seek to nearby cues.
+    // Widen only at dispatch, after clipping the original demand. Never turn
+    // an overlap in the optional prefix into a gap before the wanted byte.
+    fn tail_probe_start(&self, request: SideDownloadRequest) -> u64 {
+        const WINDOW: u64 = 16 * 1024;
+        const MAX_PROBE: u64 = 4 * 1024;
+        let end = request.end_offset;
+        if request.range_kind != HttpCacheRangeKind::TailMetadataProbe
+            || !self.metadata_probe_active
+            || self.content_len != Some(end)
+            || end <= WINDOW
+            || end - request.offset > MAX_PROBE
+            || self.side_range_request_bytes(request.range_kind) < WINDOW
+        {
+            return request.offset;
+        }
+        let start = end - WINDOW;
+        let overlaps = |a, b| a < request.offset && b > start && a < b;
+        if self.cached_byte_ranges().any(|(a, b)| overlaps(a, b))
+            || self
+                .side_download_requests
+                .iter()
+                .chain(&self.side_download_active)
+                .any(|r| overlaps(r.offset, r.end_offset))
+            || self
+                .side_download_errors
+                .iter()
+                .any(|e| overlaps(e.start, e.end))
+        {
+            return request.offset;
+        }
+        start
+    }
+
     pub(in crate::backend::ffmpeg::avio::cache) fn take_side_download_request(
         &mut self,
     ) -> Option<SideDownloadRequest> {
@@ -265,6 +299,7 @@ impl HttpRingCacheState {
         let (offset, end) = self.uncached_side_interval(request.offset, request.end_offset)?;
         request.offset = offset;
         request.end_offset = end;
+        request.offset = self.tail_probe_start(request);
         self.side_download_active.push(request);
         Some(request)
     }
