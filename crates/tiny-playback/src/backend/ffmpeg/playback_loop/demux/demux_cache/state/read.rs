@@ -4,6 +4,8 @@ use std::{
     time::Instant,
 };
 
+use smallvec::SmallVec;
+
 use super::{
     AvPacketReadDiagnostic, DEMUX_CACHE_LOCK_TIMING_LOG_AFTER,
     DEMUX_PACKET_SNAPSHOT_READABLE_SCAN_LIMIT, DemuxPacketCacheLastRead,
@@ -676,28 +678,23 @@ impl DemuxPacketCacheState {
             .stream_queues
             .keys()
             .copied()
-            .collect::<Vec<_>>();
-        if let Some(range) = self.detached_append_range() {
+            .collect::<SmallVec<[c_int; 3]>>();
+        let detached = self.detached_append_range();
+        if let Some(range) = detached {
             for stream_index in range.stream_queues.keys().copied() {
                 if !stream_ids.contains(&stream_index) {
                     stream_ids.push(stream_index);
                 }
             }
+            // The read range alone already follows BTreeMap key order.
+            stream_ids.sort_unstable();
         }
-        stream_ids.sort_unstable();
 
-        let reader_window_by_kind = self
-            .reader_stream_forward_windows()
-            .into_iter()
-            .map(|window| (window.kind, window))
-            .collect::<Vec<_>>();
-        let active_window_by_kind = self
-            .active_stream_forward_windows()
-            .into_iter()
-            .map(|window| (window.kind, window))
-            .collect::<Vec<_>>();
+        let reader_windows = self.reader_stream_forward_windows();
+        let merged_windows = detached.map(|_| self.active_stream_forward_windows());
+        let active_windows = merged_windows.as_deref().unwrap_or(&reader_windows);
         let prefetch_paused = self.should_pause_demux();
-        let mut streams = Vec::new();
+        let mut streams = SmallVec::<[DemuxStreamPacketQueueSnapshot; 3]>::new();
         for stream_index in stream_ids {
             let kind = self
                 .stream_kinds
@@ -720,12 +717,11 @@ impl DemuxPacketCacheState {
             let reader_head_available = self.next_packet_id_for_stream(stream_index).is_some();
             let consumer_drainable = readable_packets_for_stream > 0;
             let queued_bytes = self.queued_bytes_for_stream(stream_index);
-            let reader_window = reader_window_by_kind
+            let reader_window = reader_windows
                 .iter()
-                .find_map(|(window_kind, window)| (*window_kind == kind).then_some(*window));
-            let active_window = active_window_by_kind
-                .iter()
-                .find_map(|(window_kind, window)| (*window_kind == kind).then_some(*window));
+                .find(|window| window.kind == kind)
+                .copied();
+            let active_window = active_windows.iter().find(|window| window.kind == kind);
             let reader_nsecs = reader_window.map(|window| window.reader_nsecs);
             let cached_end_nsecs = active_window.map(|window| window.end_nsecs);
             let target_coverage_nsecs = cached_end_nsecs.map(|end_nsecs| {

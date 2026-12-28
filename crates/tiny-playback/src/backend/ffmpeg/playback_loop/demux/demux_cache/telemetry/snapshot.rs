@@ -3,6 +3,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use smallvec::SmallVec;
+
 use crate::backend::StreamCacheKind;
 
 use super::{DemuxPacketCacheState, DemuxPacketTrimOutcome};
@@ -37,7 +39,9 @@ pub(in crate::backend::ffmpeg::playback_loop) struct DemuxPacketQueueSnapshot {
     pub(in crate::backend::ffmpeg::playback_loop) read_index: usize,
     pub(in crate::backend::ffmpeg::playback_loop) exact_seek_target_nsecs: u64,
     pub(in crate::backend::ffmpeg::playback_loop) cache_pause_wait_nsecs: Option<u64>,
-    pub(in crate::backend::ffmpeg::playback_loop) streams: Vec<DemuxStreamPacketQueueSnapshot>,
+    // Keep video, audio and one subtitle inline, including in cached snapshot clones.
+    pub(in crate::backend::ffmpeg::playback_loop) streams:
+        SmallVec<[DemuxStreamPacketQueueSnapshot; 3]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

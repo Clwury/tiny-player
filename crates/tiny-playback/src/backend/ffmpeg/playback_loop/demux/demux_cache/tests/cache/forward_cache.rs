@@ -1,6 +1,51 @@
 use super::*;
 
 #[test]
+fn queue_snapshot_keeps_common_streams_inline_and_merges_extra_streams_in_order() {
+    let mut state = DemuxPacketCacheState::new(
+        0,
+        0,
+        ffi::AVCodecID::AV_CODEC_ID_MPEG4,
+        PlaybackSessionId(1),
+        cache_config_for_test(),
+    );
+    state.set_stream_kind(4, StreamCacheKind::Audio);
+    state.set_stream_kind(6, StreamCacheKind::Subtitle);
+    state.append_packet_fast(cached_anchor(0, 1_000_000_000));
+    for id in [6, 4] {
+        state.append_packet_fast(cached_packet(id, false, Some(0), Some(1_000_000_000)));
+    }
+    let before = state.packet_queue_snapshot();
+    assert_eq!(before.streams.len(), 3);
+    assert!(!before.streams.spilled());
+    assert!(!before.clone().streams.spilled());
+    assert_eq!(before.streams[0].cached_end_nsecs, Some(1_000_000_000));
+
+    state.start_detached_append_range();
+    state.append_packet_fast(cached_anchor(1_000_000_000, 2_000_000_000));
+    for id in [5, 2] {
+        state.set_stream_kind(id, StreamCacheKind::Subtitle);
+        state.append_packet_fast(cached_packet(id, false, Some(0), Some(1_000_000_000)));
+    }
+    let after = state.packet_queue_snapshot();
+    assert_eq!(
+        after
+            .streams
+            .iter()
+            .map(|s| s.stream_index)
+            .collect::<Vec<_>>(),
+        [0, 2, 4, 5, 6]
+    );
+    assert_eq!(after.total_packets, 6);
+    assert_eq!(
+        after.streams[0].forward_nsecs,
+        before.streams[0].forward_nsecs
+    );
+    assert_eq!(after.streams[0].cached_end_nsecs, Some(2_000_000_000));
+    assert_eq!(after.clone(), after);
+}
+
+#[test]
 fn detached_cache_snapshots_and_reads_do_not_rescan_growing_packet_history() {
     let mut state = DemuxPacketCacheState::new(
         0,
