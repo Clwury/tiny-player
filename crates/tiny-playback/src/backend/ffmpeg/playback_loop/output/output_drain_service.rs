@@ -82,6 +82,12 @@ fn drain_audio_clocked_output_until_idle(
 ) -> std::result::Result<(), String> {
     loop {
         check_hardware_render_error(context)?;
+        if context
+            .pipeline
+            .audio_stream_retry_pending(context.control)?
+        {
+            continue;
+        }
         let audio_progress = service_eof_pending_audio(context)?;
         if output_drain_stop_or_seek_status(context.control).is_some() {
             return Ok(());
@@ -269,6 +275,12 @@ fn drain_audio_output_until_idle(
     let mut was_paused = context.control.is_paused();
     loop {
         check_hardware_render_error(context)?;
+        if context
+            .pipeline
+            .audio_stream_retry_pending(context.control)?
+        {
+            continue;
+        }
         let rate = context.control.playback_rate();
         let paused = context.control.is_paused();
         if rate != previous_rate || was_paused {

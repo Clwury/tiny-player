@@ -14,6 +14,8 @@ pub(in crate::backend::ffmpeg) struct AudioOutput {
     pub(in crate::backend::ffmpeg::audio) service_telemetry: Arc<AudioOutputServiceTelemetry>,
     pub(in crate::backend::ffmpeg::audio) service_watchdog: Option<JoinHandle<()>>,
     pub(in crate::backend::ffmpeg::audio) _stream: Option<cpal::Stream>,
+    #[cfg(target_os = "linux")]
+    pub(super) recovery: Option<super::recovery::StreamRecovery>,
     pub(in crate::backend::ffmpeg::audio) stream_active: AtomicBool,
     pub(in crate::backend::ffmpeg::audio) stream_play_count: AtomicU64,
     pub(in crate::backend::ffmpeg::audio) stream_pause_count: AtomicU64,
@@ -209,6 +211,8 @@ pub(in crate::backend::ffmpeg) struct AudioShared {
     pub(in crate::backend::ffmpeg::audio) output_delay_nsecs: AtomicU64,
     pub(in crate::backend::ffmpeg::audio) output_delay_updated_nsecs: AtomicU64,
     playback_rate: AtomicU64,
+    #[cfg(target_os = "linux")]
+    pub(super) stream_failed: AtomicBool,
     pub(in crate::backend::ffmpeg::audio) callback_count: AtomicU64,
     pub(in crate::backend::ffmpeg::audio) consumed_callback_count: AtomicU64,
     pub(in crate::backend::ffmpeg::audio) silenced_callback_count: AtomicU64,
@@ -440,6 +444,8 @@ impl AudioShared {
             output_delay_nsecs: AtomicU64::new(0),
             output_delay_updated_nsecs: AtomicU64::new(0),
             playback_rate: AtomicU64::new(control.playback_rate().to_bits()),
+            #[cfg(target_os = "linux")]
+            stream_failed: AtomicBool::new(false),
             callback_count: AtomicU64::new(0),
             consumed_callback_count: AtomicU64::new(0),
             silenced_callback_count: AtomicU64::new(0),

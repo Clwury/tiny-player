@@ -66,6 +66,12 @@ fn drain_decode_pipelines_until_idle(
     while context.pipeline.decoder_outputs_pending_or_in_flight()
         && !context.control.should_interrupt()
     {
+        if context
+            .pipeline
+            .audio_stream_retry_pending(context.control)?
+        {
+            continue;
+        }
         let decode_status = context
             .decode_pipeline
             .service_once(DecodePipelineServiceContext {
