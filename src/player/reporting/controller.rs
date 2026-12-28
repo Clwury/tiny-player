@@ -121,7 +121,6 @@ pub(in crate::player) struct ReportTelemetry {
     pub(in crate::player) user_paused: bool,
     pub(in crate::player) volume: f32,
     pub(in crate::player) position: Option<f64>,
-    pub(in crate::player) drag_position: Option<f64>,
     pub(in crate::player) duration: Option<f64>,
 }
 
@@ -144,8 +143,7 @@ impl ReportTelemetry {
                 .map(|duration| playback_seconds_to_ticks(duration, None))
                 .filter(|ticks| *ticks > 0)
         });
-        let position =
-            playback_seconds_to_ticks(self.drag_position.or(self.position).unwrap_or(0.0), runtime);
+        let position = playback_seconds_to_ticks(self.position.unwrap_or(0.0), runtime);
         PlaybackReportSnapshot {
             can_seek: self.can_seek,
             audio_stream_index: stream_index_i32(self.audio),

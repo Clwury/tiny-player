@@ -9,6 +9,9 @@ impl super::PlaybackDriver for FfmpegBackend {
         // FFmpeg filters stale worker session IDs before returning these events.
         BackendControl::poll_events(self)
     }
+    fn presented_position_seconds(&self) -> Option<f64> {
+        FfmpegBackend::presented_position_seconds(self)
+    }
     fn create_presenter(&self) -> anyhow::Result<Box<dyn super::FramePresenter>> {
         Ok(Box::new(tiny_playback::VideoPresenter::new(
             self.video_output(),

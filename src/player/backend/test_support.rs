@@ -15,6 +15,7 @@ pub(in crate::player) struct FakeState {
     pub(in crate::player) fail_resume: bool,
     pub(in crate::player) fail_render: bool,
     pub(in crate::player) frames: VecDeque<BgraImage>,
+    pub(in crate::player) presented_position: Option<f64>,
     pub(in crate::player) render_sizes: Vec<RenderSize>,
 }
 
@@ -45,6 +46,9 @@ impl PlaybackDriver for FakeDriver {
         let mut state = self.0.borrow_mut();
         state.operations.push("poll");
         std::mem::take(&mut state.events)
+    }
+    fn presented_position_seconds(&self) -> Option<f64> {
+        self.0.borrow().presented_position
     }
     fn create_presenter(&self) -> anyhow::Result<Box<dyn FramePresenter>> {
         self.0.borrow_mut().operations.push("presenter");
