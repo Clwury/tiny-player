@@ -410,11 +410,11 @@ impl FfmpegBackend {
             self.drain_worker_events(&mut events);
             if !self.loaded {
                 self.loaded = true;
-                let effective_paused = self
-                    .worker
-                    .as_ref()
-                    .map(|worker| worker.is_paused())
-                    .unwrap_or(self.paused);
+                // Keep this synthetic event consistent with the cache events
+                // drained above. The worker's live pause bit can already include
+                // a cache transition whose reason has not reached the UI yet.
+                // An unexplained Pause(true) would look like a user command.
+                let effective_paused = self.user_paused || self.cache_state.paused_for_cache;
                 self.paused = effective_paused;
                 events.push(BackendEvent::new(
                     session_id,

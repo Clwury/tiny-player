@@ -341,6 +341,56 @@ fn ffmpeg_backend_byte_cache_update_can_clear_stale_raw_input_rate() {
 }
 
 #[test]
+fn restart_pause_matches_the_cache_events_already_delivered_to_the_consumer() {
+    for user in [false, true] {
+        for published in [false, true] {
+            for live in [false, true] {
+                let mut backend = FfmpegBackend::new().unwrap();
+                let id = backend.current_session_id;
+                let control = Arc::new(FfmpegControl::new(id));
+                control.set_user_paused(user);
+                backend.user_paused = user;
+                let (worker, _commands) =
+                    super::super::FfmpegWorker::command_queue_for_test(control.clone());
+                backend.worker = Some(worker);
+                backend.video_output_queue.begin_session(id);
+                backend
+                    .video_output_queue
+                    .push(id, test_queued_video_frame(0).frame);
+                let publish = |paused| {
+                    [
+                        BackendEventKind::PausedForCacheChanged(paused),
+                        BackendEventKind::Pause(user || paused),
+                    ]
+                };
+                for kind in publish(published) {
+                    backend.event_tx.send(BackendEvent::new(id, kind)).unwrap();
+                }
+                // The demux thread can set the control bit before its next
+                // cache event is visible to the foreground poll.
+                control.set_cache_paused(live);
+                let events = backend.poll_events();
+                let restart = events
+                    .iter()
+                    .position(|e| matches!(e.kind, BackendEventKind::PlaybackRestart))
+                    .unwrap();
+                assert!(
+                    matches!(events[restart+1].kind, BackendEventKind::Pause(p) if p == (user || published)),
+                    "user={user}, published={published}, live={live}"
+                );
+                assert_eq!(backend.paused, user || published);
+                for kind in publish(live) {
+                    backend.event_tx.send(BackendEvent::new(id, kind)).unwrap();
+                }
+                backend.poll_events();
+                assert_eq!(backend.user_paused, user);
+                assert_eq!(backend.paused, user || live);
+            }
+        }
+    }
+}
+
+#[test]
 fn ffmpeg_backend_cache_pause_event_does_not_set_user_pause() {
     let mut backend = FfmpegBackend::new().unwrap();
     backend.current_session_id = PlaybackSessionId(1);
