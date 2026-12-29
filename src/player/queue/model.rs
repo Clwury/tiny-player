@@ -26,6 +26,25 @@ pub(in crate::player) struct QueueSwitchCommand {
     pub(in crate::player) token: RequestToken,
     pub(in crate::player) queue: PlaybackQueue,
     pub(in crate::player) pause_current: bool,
+    source_index: Option<usize>,
+}
+
+impl QueueSwitchCommand {
+    pub(super) fn new(token: RequestToken, queue: PlaybackQueue, pause_current: bool) -> Self {
+        let source_index = queue
+            .current()
+            .and_then(|item| crate::media::SourceSelection::Queue.index(&item.media_sources));
+        Self {
+            token,
+            queue,
+            pause_current,
+            source_index,
+        }
+    }
+
+    pub(super) fn source(&self) -> Option<&crate::emby::MediaSource> {
+        self.queue.current()?.media_sources.get(self.source_index?)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

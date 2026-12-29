@@ -15,7 +15,7 @@ pub(crate) use item_sort::{ItemSortOptions, item_sort_is_available};
 pub(crate) use language::{PlaybackLanguagePreferences, TrackLanguage};
 pub use queue::{PlaybackQueue, PlaybackQueueItem};
 pub(crate) use selection::{
-    playback_audio_tracks_for_source, preferred_playback_media_source,
+    SourceSelection, playback_audio_tracks_for_source, preferred_playback_media_source,
     preferred_playback_track_selection,
 };
 pub(crate) use subtitle_style::{

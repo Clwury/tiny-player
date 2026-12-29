@@ -258,7 +258,7 @@ impl ReportingController {
                     media_source_name: item
                         .and_then(|item| {
                             item.media_sources.iter().find(|source| {
-                                source.id.as_deref() == Some(context.media_source_id)
+                                source.playback_source_id() == Some(context.media_source_id)
                             })
                         })
                         .and_then(|source| source.name.clone()),

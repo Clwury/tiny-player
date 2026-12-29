@@ -310,18 +310,13 @@ fn stale_results_cannot_replace_page_clear_error_or_cancel_current_effect(
             .task
             .replace(pending_task(cx, cancelled.clone()));
         let gateway = FakeGateway::default();
-        let result = effect::resolve(&gateway, &old.queue, Default::default(), Default::default());
+        let result = effect::resolve(&gateway, &old, Default::default(), Default::default());
         page.finish_queue_switch(old.clone(), result, cx);
         page.finish_queue_switch(old, Err(anyhow::anyhow!("late error")), cx);
         assert!(page.session.queue.view_model().loading);
         assert!(page.session.queue.view_model().error.is_none());
         assert!(!cancelled.load(Ordering::SeqCst));
-        let result = effect::resolve(
-            &gateway,
-            &current.queue,
-            Default::default(),
-            Default::default(),
-        );
+        let result = effect::resolve(&gateway, &current, Default::default(), Default::default());
         page.finish_queue_switch(current.clone(), result, cx);
         page.finish_queue_switch(current, Err(anyhow::anyhow!("duplicate")), cx);
     });
