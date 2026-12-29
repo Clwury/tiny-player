@@ -45,7 +45,6 @@ impl Session {
                 user_paused: false,
                 volume: 0.755,
                 position: Some(2.5),
-                drag_position: None,
                 duration: Some(90.0),
             },
             runtime: Some(900_000_000),

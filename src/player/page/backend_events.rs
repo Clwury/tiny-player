@@ -227,7 +227,12 @@ impl PlaybackPage {
             match render_result {
                 Ok(Some(frame)) => {
                     self.replace_visible_frame(frame, window, cx);
-                    self.session.video_frame_presented();
+                    if self
+                        .session
+                        .video_frame_presented(self.video.presented_position_seconds())
+                    {
+                        self.report_playback_progress(true);
+                    }
                 }
                 Ok(None) => {}
                 Err(error) => {

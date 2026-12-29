@@ -228,6 +228,16 @@ impl FfmpegBackend {
         Ok(())
     }
 
+    /// Last frame handed to the presenter consumer for the current request.
+    /// A seek advances the worker session before the output queue switches.
+    pub fn presented_position_seconds(&self) -> Option<f64> {
+        let output = self.video_output_queue.snapshot();
+        if output.active_session_id != self.current_session_id {
+            return None;
+        }
+        Some(output.last_presentation?.timeline_nsecs as f64 / 1_000_000_000.0)
+    }
+
     pub fn seek_to(&mut self, position_seconds: f64) -> Result<()> {
         self.seek_to_with_mode(position_seconds, PlaybackSeekMode::Precise)
     }
@@ -720,6 +730,24 @@ mod tests {
     use crate::PlaybackTrackSelection;
     use crate::backend::ffmpeg::worker::drain_playback_commands;
     use crate::backend::ffmpeg::{AudioOutputLifecycle, FfmpegControl};
+
+    #[test]
+    fn presented_position_rejects_old_output_while_a_seek_is_in_flight() {
+        let mut backend = FfmpegBackend::new().unwrap();
+        let session = backend.advance_session();
+        let queue = backend.video_output_queue.clone();
+        queue.begin_session(session);
+        assert_eq!(backend.presented_position_seconds(), None);
+        assert!(queue.record_presentation(queue.presentation_identity(), 5_250_000_000));
+        assert_eq!(backend.presented_position_seconds(), Some(5.25));
+        let next = backend.advance_session();
+        assert!(queue.record_presentation(queue.presentation_identity(), 5_500_000_000));
+        assert_eq!(backend.presented_position_seconds(), None);
+        queue.begin_session(next);
+        assert_eq!(backend.presented_position_seconds(), None);
+        assert!(queue.record_presentation(queue.presentation_identity(), 0));
+        assert_eq!(backend.presented_position_seconds(), Some(0.0));
+    }
 
     #[test]
     fn stale_track_selection_is_rejected_without_interrupting_playback() {

@@ -16,6 +16,7 @@ use tiny_playback::{
 pub(super) trait PlaybackDriver {
     fn command(&mut self, command: BackendCommand) -> Result<()>;
     fn poll_events(&mut self) -> Vec<BackendEvent>;
+    fn presented_position_seconds(&self) -> Option<f64>;
     fn create_presenter(&self) -> anyhow::Result<Box<dyn FramePresenter>>;
 }
 
@@ -118,6 +119,9 @@ impl PlaybackBackendAdapter {
             .owner_mut()
             .map(|backend| backend.poll_events())
             .unwrap_or_default()
+    }
+    pub(super) fn presented_position_seconds(&self) -> Option<f64> {
+        self.resources.owner()?.presented_position_seconds()
     }
     pub(super) fn prewarm(&mut self) {
         if let Some(presenter) = self.resources.dependent_mut() {

@@ -28,6 +28,10 @@ use tiny_playback::{BackendDiagnostic, BackendEventKind, BackendSubtitleCue, Ren
 /// same owner; the page borrows selectors and executes effects. Released with page.
 pub(super) struct PlaybackSessionController {
     timeline: PlaybackTimelineState,
+    // Seed from the saved resume point. Only delivered frames and EOF can
+    // advance this cursor; the UI timeline also contains speculative seeks.
+    report_position: Option<f64>,
+    report_after_seek: bool,
     source: PlaybackSourceState,
     pub(super) queue: QueueController,
     pub(super) reporting: ReportingController,
@@ -105,6 +109,8 @@ impl PlaybackSessionController {
         error: Option<String>,
     ) -> Self {
         Self {
+            report_position: timeline.position,
+            report_after_seek: false,
             timeline,
             source,
             queue: QueueController::new(queue, identity.clone()),
@@ -126,11 +132,16 @@ impl PlaybackSessionController {
                 if self.reporting.is_closed() {
                     return transition;
                 }
+                // A restart signals a queued frame. A previously started seek
+                // reports its landing point only after the presenter delivers it.
+                let defer_progress = self.timeline.loaded && self.report_after_seek;
                 apply_playback_restart_to_timeline(&mut self.timeline);
                 self.controls.error = None;
-                transition
-                    .reporting
-                    .push(self.report(ReportingIntent::Restart, &context));
+                if !defer_progress {
+                    transition
+                        .reporting
+                        .push(self.report(ReportingIntent::Restart, &context));
+                }
                 BackendAction::Restart
             }
             BackendEventKind::LoadFailed(message) => {
@@ -153,6 +164,11 @@ impl PlaybackSessionController {
                     .map(|ticks| ticks as f64 / 10_000_000_f64)
                     .filter(|seconds| seconds.is_finite() && *seconds > 0.0);
                 self.timeline.prepare_end_report(fallback_duration);
+                self.report_position = self
+                    .timeline
+                    .duration
+                    .or(fallback_duration)
+                    .or(self.report_position);
                 transition
                     .reporting
                     .push(self.report(ReportingIntent::Progress { force: true }, &context));
@@ -307,8 +323,7 @@ impl PlaybackSessionController {
                 subtitle: self.source.tracks.selected_subtitle_stream_index,
                 user_paused: self.timeline.user_paused,
                 volume: self.controls.volume.level,
-                position: self.timeline.position,
-                drag_position: self.timeline.progress_drag_position,
+                position: self.report_position,
                 duration: self.timeline.duration,
             },
         )
