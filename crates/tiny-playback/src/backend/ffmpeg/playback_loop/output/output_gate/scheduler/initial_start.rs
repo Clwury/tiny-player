@@ -421,11 +421,15 @@ impl PlaybackOutputScheduler {
         observation: InitialSyncLogObservation,
         now: Instant,
     ) -> InitialSyncLogDecision {
-        let output_generation = self.output_housekeeping_generation;
-        let Some(state) = self.initial_sync_log_state.as_mut() else {
+        let Some(state) = self
+            .initial_sync_log_state
+            .as_mut()
+            .filter(|state| state.observation.same_attempt(&observation))
+        else {
             self.initial_sync_log_state = Some(InitialSyncLogState {
+                started_at: now,
+                reason_since: now,
                 observation,
-                output_generation,
                 last_logged_at: now,
                 suppressed_repeats: 0,
             });
@@ -433,15 +437,23 @@ impl PlaybackOutputScheduler {
                 suppressed_repeats: 0,
             };
         };
-        if state.observation != observation || state.output_generation != output_generation {
-            let suppressed_repeats = state.suppressed_repeats;
-            *state = InitialSyncLogState {
-                observation,
-                output_generation,
-                last_logged_at: now,
-                suppressed_repeats: 0,
+        // Audio enqueue advances the housekeeping generation on every packet.
+        // Sample that counter, queue depths and wakeup sources in summaries.
+        let previous = &state.observation;
+        let reason_changed = previous.blocked_on != observation.blocked_on;
+        if reason_changed
+            || previous.first_video_nsecs != observation.first_video_nsecs
+            || previous.first_audio_nsecs != observation.first_audio_nsecs
+            || previous.prefetch_target_nsecs != observation.prefetch_target_nsecs
+        {
+            if reason_changed {
+                state.reason_since = now;
+            }
+            state.observation = observation;
+            state.last_logged_at = now;
+            return InitialSyncLogDecision::Changed {
+                suppressed_repeats: std::mem::take(&mut state.suppressed_repeats),
             };
-            return InitialSyncLogDecision::Changed { suppressed_repeats };
         }
 
         state.suppressed_repeats = state.suppressed_repeats.saturating_add(1);
