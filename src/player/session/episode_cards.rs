@@ -39,7 +39,7 @@ impl PlaybackSessionController {
                     .find_map(|source_id| {
                         item.media_sources
                             .iter()
-                            .find(|source| source.id.as_deref() == Some(source_id))
+                            .find(|source| source.playback_source_id() == Some(source_id))
                             .and_then(|source| source.size)
                             .filter(|size| *size > 0)
                     })

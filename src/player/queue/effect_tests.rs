@@ -5,6 +5,12 @@ use crate::player::{
 };
 use std::sync::Mutex;
 
+fn command(queue: crate::media::PlaybackQueue) -> super::model::QueueSwitchCommand {
+    use crate::effects::{RequestScope, RequestSlot};
+    let token = RequestSlot::new(RequestScope::PlaybackQueue, identity()).issue();
+    super::model::QueueSwitchCommand::new(token, queue, false)
+}
+
 #[derive(Default)]
 struct FakeGateway {
     requests: Mutex<Vec<(String, String)>>,
@@ -43,7 +49,7 @@ impl PlaybackSourceGateway for FakeGateway {
 
 #[test]
 fn queue_resolution_preserves_requested_keys_and_resolved_transport_and_tracks() {
-    let queue = queue();
+    let queue = command(queue());
     let gateway = FakeGateway::default();
     let key = effect::preference_key(&queue).unwrap();
     assert_eq!(key.item_id, "requested-physical");
@@ -89,6 +95,22 @@ fn queue_resolution_preserves_requested_keys_and_resolved_transport_and_tracks()
 }
 
 #[test]
+fn padded_source_id_uses_the_same_key_for_lookup_resolution_and_saving() {
+    let mut queue = queue();
+    queue.items[1].media_sources[0].id = Some("  selected\t".into());
+    let queue = command(queue);
+    let gateway = FakeGateway::default();
+    let key = effect::preference_key(&queue).unwrap();
+    let result = effect::resolve(&gateway, &queue, Default::default(), Default::default()).unwrap();
+    assert_eq!(key, result.track_preference_key);
+    assert_eq!(key.media_source_id, "selected");
+    assert_eq!(
+        *gateway.requests.lock().unwrap(),
+        [(key.item_id, key.media_source_id)]
+    );
+}
+
+#[test]
 fn language_fallback_invalid_saved_choices_and_ended_positions_follow_existing_policy() {
     let mut queue = queue();
     let gateway = FakeGateway {
@@ -110,7 +132,8 @@ fn language_fallback_invalid_saved_choices_and_ended_positions_follow_existing_p
     };
     for ticks in [Some(900_000_000), Some(u64::MAX), None, Some(0)] {
         queue.items[1].playback_position_ticks = ticks;
-        let result = effect::resolve(&gateway, &queue, languages, saved.clone()).unwrap();
+        let result =
+            effect::resolve(&gateway, &command(queue.clone()), languages, saved.clone()).unwrap();
         assert_eq!(result.initial_position_seconds, 0.0);
         assert_eq!(result.selected_tracks.audio_stream_index, Some(1));
         assert_eq!(result.selected_tracks.subtitle_stream_index, Some(5));
@@ -119,13 +142,37 @@ fn language_fallback_invalid_saved_choices_and_ended_positions_follow_existing_p
 }
 
 #[test]
+fn invalid_default_does_not_shift_the_selected_source_or_its_tracks() {
+    let mut queue = queue();
+    let sources = &mut queue.items[1].media_sources;
+    sources[0].source_type = None;
+    sources.insert(
+        0,
+        serde_json::from_value(serde_json::json!({"Id":" ","Type":"Default"})).unwrap(),
+    );
+    let command = command(queue);
+    let key = effect::preference_key(&command).unwrap();
+    assert_eq!(key.media_source_id, "selected");
+    let gateway = FakeGateway::default();
+    let result =
+        effect::resolve(&gateway, &command, Default::default(), Default::default()).unwrap();
+    assert_eq!(result.track_preference_key, key);
+    assert_eq!(result.selected_tracks.default_audio_stream_index, Some(3));
+    assert_eq!(
+        *gateway.requests.lock().unwrap(),
+        [(key.item_id, key.media_source_id)]
+    );
+}
+
+#[test]
 fn missing_targets_or_valid_sources_fail_before_gateway_io() {
     let gateway = FakeGateway::default();
     let mut queue = queue();
     queue.items[1].media_sources.clear();
-    assert!(effect::preference_key(&queue).is_none());
+    let empty = command(queue.clone());
+    assert!(effect::preference_key(&empty).is_none());
     assert_eq!(
-        effect::resolve(&gateway, &queue, Default::default(), Default::default())
+        effect::resolve(&gateway, &empty, Default::default(), Default::default())
             .err()
             .unwrap()
             .to_string(),
@@ -134,9 +181,25 @@ fn missing_targets_or_valid_sources_fail_before_gateway_io() {
     queue.items[1]
         .media_sources
         .push(serde_json::from_value(serde_json::json!({"Id":"  "})).unwrap());
-    assert!(effect::resolve(&gateway, &queue, Default::default(), Default::default()).is_err());
+    assert!(
+        effect::resolve(
+            &gateway,
+            &command(queue.clone()),
+            Default::default(),
+            Default::default()
+        )
+        .is_err()
+    );
     queue.items.clear();
-    assert!(effect::resolve(&gateway, &queue, Default::default(), Default::default()).is_err());
+    assert!(
+        effect::resolve(
+            &gateway,
+            &command(queue),
+            Default::default(),
+            Default::default()
+        )
+        .is_err()
+    );
     assert!(gateway.requests.lock().unwrap().is_empty());
     assert!(gateway.subtitles.lock().unwrap().is_empty());
 }
@@ -148,10 +211,15 @@ fn resolution_failure_is_returned_without_subtitle_side_effects() {
         ..Default::default()
     };
     assert_eq!(
-        effect::resolve(&gateway, &queue(), Default::default(), Default::default())
-            .err()
-            .unwrap()
-            .to_string(),
+        effect::resolve(
+            &gateway,
+            &command(queue()),
+            Default::default(),
+            Default::default()
+        )
+        .err()
+        .unwrap()
+        .to_string(),
         "offline"
     );
     assert_eq!(gateway.requests.lock().unwrap().len(), 1);

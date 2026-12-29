@@ -110,7 +110,7 @@ fn playback_queue_episode_is_valid(item: &MediaItem) -> bool {
         && item.media_sources.as_ref().is_some_and(|sources| {
             sources
                 .iter()
-                .any(|source| source.id.as_deref().is_some_and(|id| !id.trim().is_empty()))
+                .any(|source| source.playback_source_id().is_some())
         })
 }
 

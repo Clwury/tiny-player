@@ -75,6 +75,34 @@ fn begin(controller: &mut DetailController) -> DetailPlaybackCommand {
 }
 
 #[test]
+fn padded_source_id_keeps_detail_preferences_and_completion_on_the_same_source() {
+    let mut controller = movie();
+    controller
+        .state
+        .item
+        .as_mut()
+        .unwrap()
+        .media_sources
+        .as_mut()
+        .unwrap()[0]
+        .id = Some(" source\t".into());
+    let key = controller.view_model().track_preference_key().unwrap();
+    assert_eq!(key.media_source_id, "source");
+    let mut command = begin(&mut controller);
+    assert!(controller.playback_selection_is_current(&command.selected));
+    let gateway = FakePlayback::default();
+    let response = run_playback(&gateway, &mut command);
+    assert_eq!(
+        *gateway.resolve_calls.lock().unwrap(),
+        [(key.item_id, key.media_source_id)]
+    );
+    assert!(matches!(
+        controller.complete_playback(command, response, &WorkspaceIdentity::default()),
+        Some(DetailPlaybackUpdate::Open { .. })
+    ));
+}
+
+#[test]
 fn prepared_playback_keeps_grouped_ids_position_and_draft_until_success() {
     let mut controller = movie();
     controller.dispatch(DetailIntent::Subtitle(None)).unwrap();

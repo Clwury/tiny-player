@@ -91,14 +91,14 @@ impl PlaybackPage {
         self.release_power_if_idle();
         self.report_playback_progress(true);
         let languages = crate::player::PlaybackLanguagePreferences::get(cx);
-        let saved_tracks = effect::preference_key(&command.queue)
+        let saved_tracks = effect::preference_key(&command)
             .map(|key| {
                 crate::settings::binding::PlaybackTrackPreferences::get(&self.emby.server, &key, cx)
             })
             .unwrap_or_default();
         let gateway = self.queue_effects.gateway.clone();
         let work = cx.background_spawn(async move {
-            let result = effect::resolve(gateway.as_ref(), &command.queue, languages, saved_tracks);
+            let result = effect::resolve(gateway.as_ref(), &command, languages, saved_tracks);
             (command, result)
         });
         self.queue_effects

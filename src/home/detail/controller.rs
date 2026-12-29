@@ -204,7 +204,7 @@ impl DetailController {
             && self
                 .state
                 .selected_media_source()
-                .and_then(|source| source.id.as_deref())
+                .and_then(|source| source.playback_source_id())
                 == Some(selected.media_source_id.as_str())
     }
 

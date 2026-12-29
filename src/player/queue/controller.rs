@@ -59,11 +59,11 @@ impl QueueController {
         self.error = None;
         let mut queue = self.queue.clone();
         queue.current_index = target;
-        Some(QueueSwitchCommand {
-            token: self.request.issue(),
+        Some(QueueSwitchCommand::new(
+            self.request.issue(),
             queue,
-            pause_current: recovery.resume_current,
-        })
+            recovery.resume_current,
+        ))
     }
     pub(in crate::player) fn cancel(&mut self) {
         self.request.invalidate();
