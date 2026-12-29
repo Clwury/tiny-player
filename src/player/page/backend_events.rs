@@ -244,6 +244,12 @@ impl PlaybackPage {
                 );
             }
 
+            if let Ok(frame) = &render_result {
+                let delivered = frame
+                    .as_ref()
+                    .is_some_and(|frame| Some(frame.id()) != self.presentation.frame.current_id());
+                self.observe_delivery(delivered, &presenter_snapshot);
+            }
             match render_result {
                 Ok(Some(frame)) => {
                     self.replace_visible_frame(frame, window, cx);

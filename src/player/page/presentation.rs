@@ -87,6 +87,7 @@ pub(super) enum WindowDragState {
 #[derive(Default)]
 pub(super) struct PlaybackFrameState {
     pub(super) redraws: video_updates::Redraws,
+    pub(super) delivery: delivery::DeliveryLog,
     #[cfg(target_os = "linux")]
     fullscreen_transition: Option<(std::time::Instant, RenderSize)>,
     #[cfg(target_os = "linux")]
@@ -234,6 +235,7 @@ impl PlaybackPage {
     }
 
     pub(super) fn clear_visible_frame(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+        self.presentation.frame.delivery = Default::default();
         #[cfg(target_os = "linux")]
         {
             self.presentation.frame.fullscreen_transition = None;
