@@ -51,6 +51,35 @@ struct ReclaimPollState {
     stopped: bool,
 }
 
+#[cfg(not(target_family = "wasm"))]
+enum ReclaimDevice {
+    Owned(Arc<wgpu::Device>),
+    #[cfg(target_os = "linux")]
+    Gl(std::sync::Weak<wgpu::Device>),
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl ReclaimDevice {
+    fn new(device: Arc<wgpu::Device>) -> Self {
+        // A sleeping GL poller can otherwise drop the last device on a detached
+        // thread while process teardown is already unloading EGL. DMA-BUF
+        // retirement on Vulkan must keep polling even after the atlas is gone.
+        #[cfg(target_os = "linux")]
+        if device.adapter_info().backend == wgpu::Backend::Gl {
+            return Self::Gl(Arc::downgrade(&device));
+        }
+        Self::Owned(device)
+    }
+
+    fn poll(&self) -> Option<Result<wgpu::PollStatus, wgpu::PollError>> {
+        match self {
+            Self::Owned(device) => Some(device.poll(wgpu::PollType::Poll)),
+            #[cfg(target_os = "linux")]
+            Self::Gl(device) => Some(device.upgrade()?.poll(wgpu::PollType::Poll)),
+        }
+    }
+}
+
 pub struct WgpuAtlas {
     state: Arc<Mutex<AtlasState<WgpuAtlasTextures>>>,
     glyphs_invalidated: AtlasInvalidationFlag,
@@ -177,6 +206,7 @@ impl WgpuAtlas {
         state.running = true;
         drop(state);
 
+        let device = ReclaimDevice::new(device);
         if let Err(error) = std::thread::Builder::new()
             .name("wgpu-atlas-reclaim".to_owned())
             .spawn({
@@ -208,7 +238,11 @@ impl WgpuAtlas {
                                     return;
                                 }
                             }
-                            match device.poll(wgpu::PollType::Poll) {
+                            let Some(result) = device.poll() else {
+                                reclaim_poll.lock().running = false;
+                                return;
+                            };
+                            match result {
                                 Ok(wgpu::PollStatus::QueueEmpty) => break,
                                 Ok(_) => {
                                     if target_done.load(Ordering::Acquire) {
@@ -709,9 +743,15 @@ mod tests {
     use std::sync::Arc;
 
     fn test_device_and_queue() -> anyhow::Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
+        test_device_for(wgpu::Backends::all())
+    }
+
+    fn test_device_for(
+        backends: wgpu::Backends,
+    ) -> anyhow::Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
         block_on(async {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-                backends: wgpu::Backends::all(),
+                backends,
                 flags: wgpu::InstanceFlags::default(),
                 backend_options: wgpu::BackendOptions::default(),
                 memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
@@ -742,6 +782,33 @@ mod tests {
                 .map_err(|error| anyhow::anyhow!("failed to request device: {error}"))?;
             Ok((Arc::new(device), Arc::new(queue)))
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires an EGL adapter"]
+    fn idle_gl_reclaim_does_not_own_the_device() -> anyhow::Result<()> {
+        let (device, queue) = test_device_for(wgpu::Backends::GL)?;
+        let worker = ReclaimDevice::new(device.clone());
+        worker.poll().expect("live GL device")?;
+        drop(queue);
+        drop(device);
+        assert!(worker.poll().is_none());
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a Vulkan adapter"]
+    fn vulkan_reclaim_can_poll_after_atlas_owners_leave() -> anyhow::Result<()> {
+        let (device, queue) = test_device_for(wgpu::Backends::VULKAN)?;
+        let weak = Arc::downgrade(&device);
+        let worker = ReclaimDevice::new(device);
+        drop(queue);
+        worker.poll().expect("retirement device")?;
+        drop(worker);
+        assert!(weak.upgrade().is_none());
+        Ok(())
     }
 
     #[test]
