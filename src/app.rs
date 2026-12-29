@@ -6,6 +6,8 @@ mod item_counts;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 mod notification;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod playback_memory;
 mod render;
 mod resize;
 mod server_cache;
@@ -54,6 +56,8 @@ pub struct TinyApp {
     #[cfg(test)]
     cache_save_path: Option<std::path::PathBuf>,
     shell: AppShell,
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    playback_trim: crate::effects::EffectHandle<Task<()>>,
 }
 
 /// GPUI runner handles are separate from pure server state. Auth replacement,
@@ -150,6 +154,8 @@ impl TinyApp {
             #[cfg(test)]
             cache_save_path: None,
             shell: AppShell::default(),
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            playback_trim: Default::default(),
         };
         if let Some(error) = initial_error {
             app.push_app_error_notification(error, cx);

@@ -69,6 +69,9 @@ gpui_platform_apple = { version = "0.3.0", features = ["test-support", "runtime_
 gpui = { workspace = true, features = ["test-support", "leak-detection"] }
 tempfile.workspace = true
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_renderer_wgpu = "=0.3.0"
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "inhibit"] }

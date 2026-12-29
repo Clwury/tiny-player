@@ -6176,6 +6176,7 @@ dependencies = [
  "gpui_renderer_d3d11",
  "gpui_renderer_wgpu",
  "image",
+ "libc",
  "objc2-core-foundation",
  "objc2-core-video",
  "objc2-foundation 0.3.2",

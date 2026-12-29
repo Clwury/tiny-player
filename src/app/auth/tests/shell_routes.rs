@@ -165,3 +165,38 @@ fn replaced_playback_cannot_change_volume_or_back_route_and_home_is_reused(
         assert_eq!(app.cache.search_history.entries(), ["retained"]);
     });
 }
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[gpui::test]
+fn idle_heap_work_is_one_shot_and_cancelled_on_replay(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let (app, cx) = sidebar_window(cx);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let schedule = |cx: &mut VisualTestContext, id| {
+        let sender = sender.clone();
+        app.update(cx, |app, cx| {
+            app.schedule_idle_work(cx, move || sender.send(id).unwrap());
+        });
+        cx.run_until_parked();
+    };
+    let advance = |cx: &mut VisualTestContext, seconds| {
+        cx.executor().advance_clock(Duration::from_secs(seconds));
+        cx.run_until_parked();
+    };
+    schedule(cx, 1);
+    advance(cx, 1);
+    assert!(receiver.try_recv().is_err());
+    let playback = cx.new(PlaybackPage::test_fixture);
+    app.update(cx, |app, cx| app.mount_playback_page(playback, cx));
+    advance(cx, 3);
+    assert!(receiver.try_recv().is_err(), "replay must cancel idle work");
+
+    app.update(cx, |app, cx| app.return_to_playback_origin(update(), cx));
+    schedule(cx, 2);
+    schedule(cx, 3);
+    advance(cx, 3);
+    assert_eq!(receiver.try_recv(), Ok(3));
+    advance(cx, 3);
+    assert!(receiver.try_recv().is_err());
+}
