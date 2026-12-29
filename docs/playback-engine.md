@@ -104,6 +104,8 @@ VA-API 映射及硬件渲染失败会继续消耗当前播放的候选列表，�
 `vulkan` 或 `force-vulkan` 强制 Vulkan 硬解并禁止显式软解回退。
 软件解码后的常见 YUV 帧仍经由 Vulkan/libplacebo 处理。
 
+Linux 上，libplacebo 自建设备的渲染器可在同一进程内复用已编译的着色器等对象，减少切集时的重复编译。缓存绑定到首个有效的 GPU UUID，标识未知、设备不同或导入 FFmpeg 解码设备时跳过。缓存对象数据总量上限为 1 MiB，单个对象上限为 256 KiB，另有管理开销。该缓存不保留视频帧或 Vulkan 设备，不写入磁盘，退出应用后释放。
+
 Linux 新增显式 `HardwareDecodeMode::ForceVaapi`（配置值 `force_vaapi`）：
 `TINY_HWDEC=vaapi`、`force-vaapi` 或 `vaapi-copy` 选择 VA-API 回传路径。
 `TINY_VAAPI_DEVICE` 可指定 DRM render node；未设置时由 FFmpeg 自动选择。
