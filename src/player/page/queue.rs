@@ -78,6 +78,7 @@ impl PlaybackPage {
         ) else {
             return;
         };
+        self.presentation.frame.delivery = Default::default();
         self.close_track_select(cx);
         self.close_episode_list(cx);
         if !self.session.pause_for_queue(
