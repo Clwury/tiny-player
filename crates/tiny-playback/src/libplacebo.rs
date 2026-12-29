@@ -30,6 +30,8 @@ pub(crate) mod mapped_upload;
 mod output;
 #[cfg(target_os = "linux")]
 pub(crate) mod scaling;
+#[cfg(target_os = "linux")]
+mod shader_cache;
 pub(crate) mod timing;
 mod upload;
 
@@ -136,6 +138,8 @@ impl LibplaceboToneMapper {
                 return Err(anyhow!("libplacebo Vulkan 设备缺少 GPU"));
             }
 
+            #[cfg(target_os = "linux")]
+            shader_cache::attach(gpu);
             Self::from_vulkan(vulkan, None)
         }
     }

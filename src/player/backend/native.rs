@@ -28,6 +28,14 @@ impl super::FramePresenter for tiny_playback::VideoPresenter {
     fn prewarm(&mut self) {
         self.prewarm_if_needed();
     }
+    #[cfg(target_os = "linux")]
+    fn prewarm_copyback(
+        &mut self,
+        info: &tiny_playback::PlaybackVideoInfo,
+        target: tiny_playback::RenderSize,
+    ) {
+        tiny_playback::VideoPresenter::prewarm_copyback(self, info, target);
+    }
     fn render(
         &mut self,
         size: tiny_playback::RenderSize,

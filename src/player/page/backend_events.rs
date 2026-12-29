@@ -171,6 +171,26 @@ impl PlaybackPage {
 
     fn poll_video_presenter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.video.prewarm();
+        #[cfg(target_os = "linux")]
+        if self.presentation.frame.source_size.is_none() {
+            static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+                std::env::var("TINY_PLAYER_VAAPI_PREWARM").as_deref() == Ok("1")
+            });
+            let source = self.session.source_view();
+            let timeline = self.session.timeline();
+            if *ENABLED
+                && !window.is_fullscreen()
+                && self.session.controls_view().error.is_none()
+                && matches!(source.source_protocol.as_deref(), Some("http" | "https"))
+                && timeline.position.is_some_and(|position| position > 0.)
+                && timeline.pending_seek_position.is_none()
+                && let Some(info) = source.playback_info.as_ref()
+                && let Some(bounds) = self.presentation.frame.viewport_bounds
+                && let Some(target) = render_output_size(window, bounds, info.size)
+            {
+                self.video.prewarm_copyback(info, target);
+            }
+        }
 
         let render_size = self
             .presentation
