@@ -38,6 +38,17 @@ cargo run -p tiny-playback --locked --example headless -- /path/to/video.avi
 
 示例仅使用公开接口，在最多 30 秒内消费视频帧，不创建窗口。Linux 和 Windows 的 YUV/HDR 视频仍可能使用 Vulkan/libplacebo。macOS 的默认目的地输出 BGRA，若选择 VideoToolbox 则需要显式回传。窗口使用 `VideoDestination::core_video()`。
 
+## 播放页加载图标
+
+调试日志中的 `playback loader changed` 来自播放页绘制路径。`reasons` 同时列出参与本次
+显示决策的条件。`switching_episode` 表示切集，`missing_frame` 表示尚无可见画面，
+`buffering` 表示后端缓冲，`seek` 表示跳转且没有保留旧画面，`cache` 和 `output`
+分别表示缓存暂停和输出再缓冲。用户主动暂停会屏蔽后两项。片尾只保留切集提示，错误优先显示。
+
+原因集合变化时记录 `previous` 和该组合持续的 `previous_ms`。`reasons=None` 表示本次绘制
+已收起图标，若错误替换了图标则 `showing_error=true`。相同组合持续期间不重复记录。
+页面销毁可能没有最后一次收起记录。该日志描述应用提交的界面状态，不能确认屏幕合成结果。
+
 ## 输出再缓冲状态
 
 引擎通过 `OutputRebufferingChanged` 独立上报输出再缓冲等待。即使输入缓存没有触发暂停，

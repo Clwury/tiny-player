@@ -801,10 +801,10 @@ mod tests {
             buffering: false,
             ..PlaybackTimelineState::default()
         };
-        assert_eq!(
+        assert!(matches!(
             playback_status(&timeline, true, false, None),
-            Some(PlaybackStatus::Loading)
-        );
+            Some(PlaybackStatus::Loading(_))
+        ));
 
         apply_playback_restart_to_timeline(&mut timeline);
 
