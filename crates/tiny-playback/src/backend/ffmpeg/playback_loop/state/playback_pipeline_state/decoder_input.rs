@@ -1,5 +1,29 @@
 use super::*;
 
+#[cfg(target_os = "linux")]
+impl PlaybackOutputSnapshot {
+    pub(super) fn hold_copyback_input(
+        &self,
+        audio_prepared: bool,
+        delivered: bool,
+        copyback_budget_reached: bool,
+    ) -> bool {
+        // VO admission precedes presentation. During that bounded wait the
+        // startup gate still reports fill mode, even with staged audio and
+        // enough contiguous video. Only hold new packets, never the gate.
+        self.initial_av_start_pending
+            && self.first_frame_presented
+            && !delivered
+            && audio_prepared
+            && copyback_budget_reached
+            && self
+                .queued_video_contiguous_forward_nsecs
+                .is_some_and(|forward| {
+                    forward >= duration_nsecs(super::super::AUDIO_VIDEO_QUEUE_TARGET_DURATION)
+                })
+    }
+}
+
 impl PlaybackPipelineState {
     pub(in super::super::super) fn decoder_input_snapshot(
         &self,
@@ -138,10 +162,25 @@ impl PlaybackPipelineState {
             .as_ref()
             .and_then(|output| output.snapshot().ok())
             .map(|snapshot| snapshot.total_pending_nsecs);
-        let output_resource_pressure = self.video_output_resource_pressure_for(
+        let output_resource_pressure = self.video_pressure_for(
             output_snapshot,
             vo_snapshot,
             audio_output_pending_nsecs,
+            #[cfg(not(target_os = "linux"))]
+            video_output_resource_pressure,
+            #[cfg(target_os = "linux")]
+            |pressure| {
+                if output_snapshot.hold_copyback_input(
+                    self.output_scheduler
+                        .initial_audio_prepare_token()
+                        .is_some(),
+                    vo_snapshot.last_presentation.is_some(),
+                    pressure.copyback_budget_reached,
+                ) {
+                    return true;
+                }
+                video_output_resource_pressure(pressure)
+            },
         );
         VideoPacketAdmissionPressure {
             output_snapshot,
@@ -165,6 +204,21 @@ impl PlaybackPipelineState {
         output_snapshot: PlaybackOutputSnapshot,
         vo_snapshot: VideoOutputQueueSnapshot,
         audio_output_pending_nsecs: Option<u64>,
+    ) -> bool {
+        self.video_pressure_for(
+            output_snapshot,
+            vo_snapshot,
+            audio_output_pending_nsecs,
+            video_output_resource_pressure,
+        )
+    }
+
+    fn video_pressure_for(
+        &self,
+        output_snapshot: PlaybackOutputSnapshot,
+        vo_snapshot: VideoOutputQueueSnapshot,
+        audio_output_pending_nsecs: Option<u64>,
+        evaluate: impl FnOnce(VideoOutputResourcePressure) -> bool,
     ) -> bool {
         if self
             .video_decode_pipeline
@@ -192,7 +246,7 @@ impl PlaybackPipelineState {
                 self.video_decode_pipeline.info().hardware_decode_backend,
                 needs_prefetch,
             );
-        video_output_resource_pressure(VideoOutputResourcePressure {
+        evaluate(VideoOutputResourcePressure {
             scheduled_video_frames,
             copyback_budget_reached,
             decoded_video_frames: video_decode_snapshot.queued_frames,
