@@ -5,6 +5,7 @@ use super::*;
 use crate::home::detail::binding::detail_binding;
 use crate::home::track_preferences::detail_track_choices;
 use crate::media::gateway::ResolvedPlayback;
+use crate::player::launch::{Entry, PlaybackLaunchTiming};
 
 impl HomeContent {
     pub(in crate::home) fn play_selected_media(
@@ -17,6 +18,7 @@ impl HomeContent {
     }
 
     fn launch_selected_media(&mut self, cx: &mut Context<Self>) {
+        let started = std::time::Instant::now();
         self.clear_notification(NotificationScope::Detail, DETAIL_PLAYBACK_NOTIFICATION_KEY);
         let identity = self.request_identity();
         let gateway = self.ports.playback.clone();
@@ -49,13 +51,15 @@ impl HomeContent {
             .expect("started detail playback keeps its resources");
         detail.presentation.open_select = None;
         let work = cx.background_spawn(async move {
-            let result = effect::run_playback(gateway.as_ref(), &mut command);
-            (command, result)
+            let (result, timing) = PlaybackLaunchTiming::measure(Entry::Detail, started, || {
+                effect::run_playback(gateway.as_ref(), &mut command)
+            });
+            (command, result, timing)
         });
         let task = cx.spawn(async move |page, cx| {
-            let (command, result) = work.await;
+            let (command, result, timing) = work.await;
             page.update(cx, |page, cx| {
-                page.finish_play_selected_media(command, result, cx)
+                page.finish_play_selected_media(Some(timing), command, result, cx)
             })
             .ok();
         });
@@ -65,6 +69,7 @@ impl HomeContent {
 
     pub(super) fn finish_play_selected_media(
         &mut self,
+        launch_timing: Option<PlaybackLaunchTiming>,
         command: DetailPlaybackCommand,
         result: anyhow::Result<ResolvedPlayback>,
         cx: &mut Context<Self>,
@@ -90,6 +95,7 @@ impl HomeContent {
                     media_source_id: selected.media_source_id,
                 };
                 cx.emit(HomeContentEvent::OpenPlayback(Box::new(PlaybackRequest {
+                    launch_timing,
                     title: selected.title.into(),
                     url: playback.url,
                     http_headers: playback.http_headers,
@@ -116,12 +122,17 @@ impl HomeContent {
                     },
                 })));
             }
-            DetailPlaybackUpdate::Failed(message) => self.push_error_notification(
-                NotificationScope::Detail,
-                DETAIL_PLAYBACK_NOTIFICATION_KEY,
-                message,
-                cx,
-            ),
+            DetailPlaybackUpdate::Failed(message) => {
+                if let Some(timing) = launch_timing {
+                    timing.failed();
+                }
+                self.push_error_notification(
+                    NotificationScope::Detail,
+                    DETAIL_PLAYBACK_NOTIFICATION_KEY,
+                    message,
+                    cx,
+                );
+            }
         }
         cx.notify();
     }

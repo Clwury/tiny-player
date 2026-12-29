@@ -853,6 +853,7 @@ fn resume_restores_played_version_when_server_keeps_returning_group_id(cx: &mut 
         );
         let command = begin_prepared_playback(page, selected);
         page.finish_play_selected_media(
+            None,
             command,
             Ok(ResolvedPlayback {
                 item_id: "1193754".into(),

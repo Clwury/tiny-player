@@ -89,11 +89,13 @@ impl PlaybackPage {
                 self.presentation.timeline_presentation.cache_status_open = false;
             }
             BackendAction::Failed => {
+                self.launch.finish("failed");
                 self.backend_poll.cancel();
                 self.cancel_queue_switch();
                 self.reset_after_backend_failure(window, cx);
             }
             BackendAction::Ended { auto_next } => {
+                self.launch.finish("ended");
                 self.backend_poll.cancel();
                 self.finish_playback(window, cx);
                 if auto_next {
@@ -231,6 +233,7 @@ impl PlaybackPage {
                 }
                 Ok(None) => {}
                 Err(error) => {
+                    self.launch.finish("render_failed");
                     let transition = self.session.render_failed(
                         error.to_string(),
                         BackendContext {

@@ -90,6 +90,7 @@ fn playlist_keys_resolve_the_adjacent_episode_and_emit_a_replacement(
         let [PlaybackEvent::Replace { request, update }] = recorded.as_slice() else {
             panic!("{key}: expected one page replacement");
         };
+        assert!(request.launch_timing.is_some());
         assert_eq!(request.queue.current_index, target);
         assert_eq!(request.emby.item_id, format!("episode-{target}-resolved"));
         assert_eq!(update.selected_item_id, Some(format!("episode-{target}")));
@@ -311,8 +312,8 @@ fn stale_results_cannot_replace_page_clear_error_or_cancel_current_effect(
             .replace(pending_task(cx, cancelled.clone()));
         let gateway = FakeGateway::default();
         let result = effect::resolve(&gateway, &old.queue, Default::default(), Default::default());
-        page.finish_queue_switch(old.clone(), result, cx);
-        page.finish_queue_switch(old, Err(anyhow::anyhow!("late error")), cx);
+        page.finish_queue_switch(None, old.clone(), result, cx);
+        page.finish_queue_switch(None, old, Err(anyhow::anyhow!("late error")), cx);
         assert!(page.session.queue.view_model().loading);
         assert!(page.session.queue.view_model().error.is_none());
         assert!(!cancelled.load(Ordering::SeqCst));
@@ -322,8 +323,8 @@ fn stale_results_cannot_replace_page_clear_error_or_cancel_current_effect(
             Default::default(),
             Default::default(),
         );
-        page.finish_queue_switch(current.clone(), result, cx);
-        page.finish_queue_switch(current, Err(anyhow::anyhow!("duplicate")), cx);
+        page.finish_queue_switch(None, current.clone(), result, cx);
+        page.finish_queue_switch(None, current, Err(anyhow::anyhow!("duplicate")), cx);
     });
     cx.run_until_parked();
     assert!(cancelled.load(Ordering::SeqCst));

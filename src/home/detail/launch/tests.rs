@@ -91,6 +91,7 @@ fn detail_launch_uses_the_injected_source_port_for_the_current_workspace(
     let request = request
         .as_ref()
         .expect("the injected port resolves playback");
+    assert!(request.launch_timing.is_some());
     assert_eq!(request.url, "https://example.invalid/injected-source");
     assert_eq!(
         request.emby.server.workspace_identity(),

@@ -97,6 +97,7 @@ mod smoke {
             }
         });
         Ok(player::PlaybackRequest {
+            launch_timing: None,
             title: if hdr {
                 "HDR local preview"
             } else {

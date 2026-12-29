@@ -226,6 +226,7 @@ impl PlaybackPage {
         }
 
         let previous = self.presentation.frame.current.replace(frame);
+        self.launch.finish("frame");
         if let Some(previous) = previous.and_then(VisibleFrame::into_image) {
             defer_drop_frame(previous, window);
         }

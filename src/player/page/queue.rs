@@ -1,6 +1,7 @@
 //! GPUI adapter for queue intents, backend commands, and page replacement.
 use super::*;
 use crate::media::gateway::PlaybackSourceGateway;
+use crate::player::launch::{Entry, PlaybackLaunchTiming};
 use crate::{
     effects::EffectHandle,
     player::queue::{
@@ -70,6 +71,7 @@ impl PlaybackPage {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let started = std::time::Instant::now();
         let Some(command) = self.session.queue.begin(
             action,
             automatic,
@@ -98,20 +100,30 @@ impl PlaybackPage {
             .unwrap_or_default();
         let gateway = self.queue_effects.gateway.clone();
         let work = cx.background_spawn(async move {
-            let result = effect::resolve(gateway.as_ref(), &command.queue, languages, saved_tracks);
-            (command, result)
+            let entry = if automatic {
+                Entry::AutoNext
+            } else {
+                Entry::Queue
+            };
+            let (result, timing) = PlaybackLaunchTiming::measure(entry, started, || {
+                effect::resolve(gateway.as_ref(), &command.queue, languages, saved_tracks)
+            });
+            (command, result, timing)
         });
         self.queue_effects
             .task
             .replace(cx.spawn(async move |page, cx| {
-                let (command, result) = work.await;
-                page.update(cx, |page, cx| page.finish_queue_switch(command, result, cx))
-                    .ok();
+                let (command, result, timing) = work.await;
+                page.update(cx, |page, cx| {
+                    page.finish_queue_switch(Some(timing), command, result, cx)
+                })
+                .ok();
             }));
         cx.notify();
     }
     fn finish_queue_switch(
         &mut self,
+        launch_timing: Option<PlaybackLaunchTiming>,
         command: QueueSwitchCommand,
         result: anyhow::Result<ResolvedQueuePlayback>,
         cx: &mut Context<Self>,
@@ -133,6 +145,7 @@ impl PlaybackPage {
                 let playback = replacement.playback;
                 cx.emit(PlaybackEvent::Replace {
                     request: Box::new(PlaybackRequest {
+                        launch_timing,
                         title: playback.title.into(),
                         url: playback.source.url,
                         http_headers: playback.source.http_headers,
@@ -157,6 +170,9 @@ impl PlaybackPage {
                 });
             }
             QueueSwitchUpdate::Failed(recovery) => {
+                if let Some(timing) = launch_timing {
+                    timing.failed();
+                }
                 if self
                     .session
                     .resume_after_queue_failure(recovery.resume_current, |command| {

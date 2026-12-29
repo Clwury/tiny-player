@@ -69,6 +69,7 @@ impl PlaybackPage {
         presentation.fullscreen.controls_visible = true;
         presentation.fullscreen.cursor_visible = true;
         PlaybackPage {
+            launch: Default::default(),
             presentation,
             title: "Series S1E1".into(),
             video: PlaybackBackendAdapter::empty(),

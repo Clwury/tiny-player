@@ -48,7 +48,12 @@ impl PlaybackPage {
             if effect.discard_frames {
                 self.video.discard_pending_frames();
             }
-            self.video.command(effect.command)
+            let seek = effect.discard_frames.then(std::time::Instant::now);
+            let result = self.video.command(effect.command);
+            if let Some(started) = seek {
+                self.launch.seek(started, matches!(result, Some(Ok(()))));
+            }
+            result
         });
         self.release_power_if_idle();
         if update.close_track_menu {
