@@ -1,7 +1,11 @@
 //! Reuse libplacebo's compiled objects across independent Linux renderers.
 use std::sync::OnceLock;
 
-use super::ffi;
+use super::{LibplaceboToneMapper, RenderSize, RenderTiming, ffi};
+use crate::render_host::{
+    FrameColor, RawVideoChromaSite, RawVideoFormat, RawVideoFrame, RawVideoPlane, RawVideoPlanes,
+    RawVideoRange,
+};
 
 // The cache must outlive every attached GPU, including outstanding output leases.
 // Retain one bounded cache for the first identified GPU until process exit.
@@ -49,9 +53,105 @@ pub(super) unsafe fn attach(gpu: ffi::pl_gpu) {
     }
 }
 
+// Match the two scaling ratios without allocating a full video frame. A
+// different shader selection just misses the cache on the real render.
+const SIDE: u32 = 256;
+
+fn scaled_target(source: RenderSize, target: RenderSize) -> Option<RenderSize> {
+    let axis = |input: u32, output: u32| {
+        if output == 0 || output > input {
+            return None;
+        }
+        let n = (u64::from(output) * u64::from(SIDE) + u64::from(input / 2)) / u64::from(input);
+        (n >= 16).then_some(n as u32)
+    };
+    Some(RenderSize {
+        width: axis(source.width, target.width)?,
+        height: axis(source.height, target.height)?,
+    })
+}
+
+impl LibplaceboToneMapper {
+    pub(crate) fn cold_copyback_target(
+        info: &crate::PlaybackVideoInfo,
+        target: RenderSize,
+    ) -> Option<RenderSize> {
+        if CACHE.get().is_some()
+            || !info.hardware_accelerated
+            || info.hardware_decode_backend != Some(crate::HardwareDecodeBackend::Vaapi)
+            || info.codec != "h264"
+            || !matches!(info.pixel_format.as_deref(), Some("yuv420p" | "nv12"))
+            || !matches!(
+                info.color_transfer.as_deref(),
+                None | Some("bt709" | "unknown")
+            )
+        {
+            return None;
+        }
+        scaled_target(info.size, target)
+    }
+
+    pub(crate) fn warm_copyback_shaders(target: RenderSize) -> anyhow::Result<()> {
+        // No waiting on another presenter's warmup, even across GPU failures.
+        static STARTED: OnceLock<()> = OnceLock::new();
+        if CACHE.get().is_some() || STARTED.set(()).is_err() {
+            return Ok(());
+        }
+        let mut scratch = Self::new()?;
+        if CACHE.get().is_none() {
+            return Ok(());
+        }
+        let stride = SIDE as usize;
+        let plane = |value: u8, rows: usize| RawVideoPlane {
+            data: vec![value; stride * rows].into(),
+            stride,
+        };
+        let black = RawVideoFrame {
+            format: RawVideoFormat::Nv12,
+            color: FrameColor::Sdr,
+            range: RawVideoRange::Limited,
+            chroma_site: RawVideoChromaSite::Left,
+            metadata: None,
+            planes: RawVideoPlanes::Owned(vec![plane(16, stride), plane(128, stride / 2)]),
+        };
+        // The temporary renderer never owns a display lease, real pixels or
+        // decoder link. Only the bounded compiled objects survive its drop.
+        scratch.tone_map_to_bgra8(
+            &black,
+            RenderSize {
+                width: SIDE,
+                height: SIDE,
+            },
+            target,
+            &mut RenderTiming::default(),
+        )?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shader_template_is_bounded_and_preserves_each_scale_axis() {
+        let size = |width, height| RenderSize { width, height };
+        let wide = size(3840, 1632);
+        assert_eq!(scaled_target(wide, size(941, 400)), Some(size(63, 63)));
+        assert_eq!(
+            scaled_target(size(1280, 720), size(941, 400)),
+            Some(size(188, 142))
+        );
+        assert_eq!(scaled_target(wide, wide), Some(size(256, 256)));
+        assert_eq!(scaled_target(wide, size(0, 400)), None);
+        assert_eq!(scaled_target(size(0, 0), size(0, 0)), None);
+        assert_eq!(scaled_target(wide, size(4000, 1632)), None);
+        assert_eq!(scaled_target(wide, size(20, 20)), None);
+        assert_eq!(
+            scaled_target(size(u32::MAX, 1), size(u32::MAX, 1)),
+            Some(size(256, 256))
+        );
+    }
 
     #[test]
     fn cache_is_bounded_and_only_shared_by_the_first_known_device() {

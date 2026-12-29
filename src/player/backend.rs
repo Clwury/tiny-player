@@ -22,6 +22,8 @@ pub(super) trait PlaybackDriver {
 pub(super) trait FramePresenter {
     fn set_wakeup(&mut self, sender: async_channel::Sender<()>);
     fn prewarm(&mut self);
+    #[cfg(target_os = "linux")]
+    fn prewarm_copyback(&mut self, _info: &tiny_playback::PlaybackVideoInfo, _target: RenderSize) {}
     fn render(
         &mut self,
         size: RenderSize,
@@ -122,6 +124,16 @@ impl PlaybackBackendAdapter {
     pub(super) fn prewarm(&mut self) {
         if let Some(presenter) = self.resources.dependent_mut() {
             presenter.prewarm();
+        }
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn prewarm_copyback(
+        &mut self,
+        info: &tiny_playback::PlaybackVideoInfo,
+        target: RenderSize,
+    ) {
+        if let Some(presenter) = self.resources.dependent_mut() {
+            presenter.prewarm_copyback(info, target);
         }
     }
     pub(super) fn video_wakeups(&mut self) -> Option<async_channel::Receiver<()>> {
