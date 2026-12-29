@@ -420,6 +420,76 @@ fn only_resume_episode_entry_restores_the_remembered_version() {
 }
 
 #[test]
+fn only_an_explicit_video_choice_follows_the_queue_across_a_missing_version() {
+    use crate::home::detail::effect::selected_playback;
+    use crate::media::preferred_playback_media_source;
+    let episode = resume_episode("a", "First", "series-1", 1);
+    let mut detail = SeriesDetailModel::from_resume_episode(&episode).unwrap();
+    let mut items = vec![];
+    for id in ["a", "b", "c"] {
+        let mut item = media_item(id, id);
+        let mut sources = vec![serde_json::json!({"Id":format!("{id}-hd"),"Type":"Default",
+            "MediaStreams":[{"Type":"Video","Width":1920,"Height":1080,"Codec":"h264","VideoRange":"SDR"}]})];
+        if id != "b" {
+            sources.push(serde_json::json!({"Id":format!("{id}-uhd"),"ItemId":format!("physical-{id}"),
+                "MediaStreams":[{"Type":"Video","Width":3840,"Height":2160,"Codec":"hevc","VideoRange":"HDR10"},
+                    {"Type":"Audio","Index":if id=="c" {8} else {2},"IsDefault":true}]}));
+        }
+        item.media_sources =
+            Some(serde_json::from_value(serde_json::Value::Array(sources)).unwrap());
+        items.push(item);
+    }
+    detail.episodes = Some(MediaItems {
+        items,
+        total_record_count: 3,
+    });
+    detail.resume_video_version = Some(VideoVersion {
+        source_id: "a-uhd".into(),
+        ..Default::default()
+    });
+    detail.choose_episode_from_loaded_episodes();
+    let open = |detail: &SeriesDetailModel| {
+        selected_playback(detail, Default::default(), &Default::default()).unwrap()
+    };
+    let ids = |queue: &crate::media::PlaybackQueue| {
+        queue
+            .items
+            .iter()
+            .map(|item| {
+                preferred_playback_media_source(&item.media_sources)
+                    .unwrap()
+                    .id
+                    .clone()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let resumed = open(&detail);
+    assert_eq!(resumed.media_source_id, "a-uhd");
+    assert_eq!(ids(&resumed.queue), ["a-hd", "b-hd", "c-hd"]);
+    detail.select_media_source(1);
+    let manual = open(&detail);
+    assert_eq!(ids(&manual.queue), ["a-uhd", "b-hd", "c-uhd"]);
+    let last = &manual.queue.items[2].media_sources[0];
+    assert_eq!(last.playback_item_id("c"), "physical-c");
+    assert_eq!(last.audio_streams()[0].index, Some(8));
+    assert_eq!(detail.selected_media_sources().unwrap().len(), 2);
+    let mut scoped = resumed.queue.clone();
+    scoped.items[2].series_id = Some("other-series".into());
+    let anchor = &resumed.queue.items[0].media_sources[1];
+    scoped.follow_manual_video_profile(anchor);
+    assert_eq!(ids(&scoped), ["a-uhd", "b-hd", "c-hd"]);
+    let mut ambiguous = resumed.queue.clone();
+    let mut duplicate = anchor.clone();
+    duplicate.id = Some("another-uhd".into());
+    ambiguous.items[0].media_sources.push(duplicate);
+    ambiguous.follow_manual_video_profile(anchor);
+    assert_eq!(ids(&ambiguous), ["a-hd", "b-hd", "c-hd"]);
+    detail.apply_selected_episode(Some("b".into()));
+    assert_eq!(ids(&open(&detail).queue), ["a-hd", "b-hd", "c-hd"]);
+}
+
+#[test]
 fn resume_episode_version_selects_its_group_and_keeps_resume_position() {
     let mut episode = resume_episode("version-2", "Second", "series-1", 1);
     episode.user_data = Some(UserItemData {
