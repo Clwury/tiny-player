@@ -8,11 +8,13 @@ struct RetryBudget {
 }
 
 impl RetryBudget {
+    fn reset_after_success(&mut self) {
+        self.attempts = 0;
+        self.last_attempt = None;
+    }
+
     fn retry_delay(&mut self, now: Instant) -> Result<Duration, String> {
         let elapsed = self.last_attempt.map(|t| now.saturating_duration_since(t));
-        if elapsed.is_some_and(|d| d >= Duration::from_secs(5)) {
-            self.attempts = 0;
-        }
         let minimum = match self.attempts {
             0 => Duration::ZERO,
             1 => Duration::from_millis(75),
@@ -79,6 +81,7 @@ impl AudioOutput {
         if !self.shared.stream_failed.load(Ordering::Acquire) {
             return Ok(false);
         }
+        let stream_active = self.stream_active();
         let Some(recovery) = self.recovery.as_mut() else {
             return Ok(false);
         };
@@ -97,7 +100,7 @@ impl AudioOutput {
         self.shared.stream_failed.store(false, Ordering::Release);
         let result = Self::open_stream(&recovery.device, &recovery.config, &self.shared).and_then(
             |stream| {
-                if self.stream_active() {
+                if stream_active {
                     stream
                         .play()
                         .map_err(|e| format!("重新启动系统音频输出流失败：{e}"))?;
@@ -108,6 +111,7 @@ impl AudioOutput {
         match result {
             Ok(stream) => {
                 self._stream = Some(stream);
+                recovery.budget.reset_after_success();
                 tracing::info!("reopened native audio output after stream failure");
                 Ok(false)
             }
@@ -175,6 +179,54 @@ mod tests {
         assert_eq!(tick(200).unwrap(), Duration::from_millis(75));
         assert_eq!(tick(275).unwrap(), Duration::ZERO);
         assert!(tick(276).is_err());
-        assert_eq!(tick(5275).unwrap(), Duration::ZERO);
+    }
+
+    #[test]
+    fn reopen_budget_remains_bounded_after_long_failures() {
+        let mut budget = RetryBudget::default();
+        let start = Instant::now();
+        let mut tick = |seconds| budget.retry_delay(start + Duration::from_secs(seconds));
+        assert_eq!(tick(0).unwrap(), Duration::ZERO);
+        assert_eq!(tick(6).unwrap(), Duration::ZERO);
+        assert_eq!(tick(12).unwrap(), Duration::ZERO);
+        assert!(tick(18).is_err());
+    }
+
+    #[test]
+    fn reopen_budget_resets_after_success() {
+        let mut budget = RetryBudget::default();
+        let start = Instant::now();
+        assert_eq!(
+            budget
+                .retry_delay(start + Duration::from_millis(0))
+                .unwrap(),
+            Duration::ZERO
+        );
+        assert_eq!(
+            budget
+                .retry_delay(start + Duration::from_millis(75))
+                .unwrap(),
+            Duration::ZERO
+        );
+        assert_eq!(
+            budget
+                .retry_delay(start + Duration::from_millis(275))
+                .unwrap(),
+            Duration::ZERO
+        );
+        assert!(
+            budget
+                .retry_delay(start + Duration::from_millis(276))
+                .is_err()
+        );
+
+        budget.reset_after_success();
+
+        assert_eq!(
+            budget
+                .retry_delay(start + Duration::from_millis(10_000))
+                .unwrap(),
+            Duration::ZERO
+        );
     }
 }
