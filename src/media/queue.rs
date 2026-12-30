@@ -1,3 +1,5 @@
+mod video_profile;
+
 /// Playback request owns the queue until it is mounted in the session.
 /// Index changes happen when resolving a switch; replacement drops the old queue.
 #[derive(Clone)]

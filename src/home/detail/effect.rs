@@ -108,6 +108,13 @@ pub(super) fn selected_playback(
         current.media_sources = detail.selected_media_sources().unwrap_or_default().to_vec();
     }
 
+    if !detail.is_movie()
+        && let Some(manual_id) = detail.manual_source_id()
+        && source.id.as_deref() == Some(manual_id)
+    {
+        queue.follow_manual_video_profile(source);
+    }
+
     Ok(SelectedPlayback {
         detail_id: detail.series_id.clone(),
         list_item_id: item.id.clone(),

@@ -69,6 +69,13 @@ impl SeriesDetailModel {
         change
     }
 
+    /// A remembered version or a fuzzy match after a source refresh isn't a new choice.
+    pub(in crate::home::detail) fn manual_source_id(&self) -> Option<&str> {
+        self.manual_video_version
+            .as_ref()
+            .map(|v| v.source_id.as_str())
+    }
+
     pub(crate) fn selected_subtitle_index(
         &self,
         language: TrackLanguage,
