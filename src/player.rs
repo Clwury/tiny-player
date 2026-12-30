@@ -3,6 +3,7 @@ mod backend;
 mod cache;
 mod gamepad;
 mod image_resources;
+pub(crate) mod launch;
 mod media_metadata;
 mod model;
 mod page;
@@ -26,6 +27,7 @@ pub use crate::media::{PlaybackTrack, PlaybackTrackKind, PlaybackTrackSelection}
 pub(crate) use crate::media::{
     SavedTrackChoice, SavedTrackChoices, playback_audio_tracks_for_source,
 };
+pub use launch::PlaybackLaunchTiming;
 pub(crate) use media_metadata::{format_video_size, premiere_day};
 pub use model::time::playback_initial_position_seconds;
 pub use page::{PlaybackEvent, PlaybackPage};

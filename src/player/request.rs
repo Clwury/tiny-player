@@ -36,6 +36,8 @@ impl fmt::Debug for EmbyPlaybackContext {
 
 #[derive(Clone)]
 pub struct PlaybackRequest {
+    /// Set to `None` when constructing a request outside the app's launch flow.
+    pub launch_timing: Option<super::PlaybackLaunchTiming>,
     pub title: SharedString,
     pub url: String,
     pub http_headers: Vec<(String, String)>,

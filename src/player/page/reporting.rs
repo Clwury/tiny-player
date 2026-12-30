@@ -82,6 +82,7 @@ impl PlaybackPage {
         failed: bool,
         ended: bool,
     ) -> PlaybackStateUpdate {
+        self.launch.finish(if failed { "failed" } else { "closed" });
         self.power.stop();
         let transition = self.dispatch_reporting(ReportingIntent::Close { failed, ended });
         self.report_effects.periodic.cancel();

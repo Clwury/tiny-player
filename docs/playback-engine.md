@@ -13,6 +13,18 @@
 `src/media/tracks.rs` 通过应用内扩展 trait 将 Emby 媒体流转换为引擎轨道；
 语言选择、轨道偏好和 Emby device profile 留在应用包。
 
+## 应用层起播计时
+
+`playback launch timing` 使用进程内的 `launch` 编号和页面内的 `seek` 序号，`seek=0` 表示首次打开。详情页和队列分别从进入播放或切集处理函数开始计时。请求通过现有令牌检查之后才随页面传递，后端重置播放日志后写出首条 DEBUG 记录。外部构造 `PlaybackRequest` 时可填 `launch_timing: None`，此时只从启动后端开始计时，之前各段为 `None`。
+
+- `before_worker_ms` 包括选择、读取偏好、提交异步任务和等待调度。
+- `prepare_ms` 包括播放信息解析、轨道和字幕准备，不能直接视为 HTTP 往返时间。
+- `handoff_ms` 从后台准备结束到新页面开始创建后端，包括页面调度和交接。
+- `backend_start_ms` 计到后端启动函数返回，媒体加载仍可异步进行。
+- `outcome="frame"` 表示页面收到并接纳一张新画面。`after_submit_ms` 从启动或跳转命令返回算起，`elapsed_ms` 为该次打开或跳转的总时长。这个时刻不代表物理显示或扬声器发声。
+
+每次实际提交跳转会结束上一个待测区间，未执行的预览不计入。失败、拒绝、结束或关闭不能算作成功出画。源解析失败可在原日志中看到 `playback source preparation failed`。已取消或迟到的任务不会为其他页面写入起播时间。诊断不启动额外定时器，未完成的测量不会被填为零。
+
 ## 引擎接口
 
 `BackendLoadRequest` 传递媒体地址、请求头、初始位置、轨道选择及缓存配置。

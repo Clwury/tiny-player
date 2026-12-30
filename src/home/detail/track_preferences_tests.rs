@@ -272,7 +272,7 @@ fn detail_subtitle_draft_moves_to_playback_request_without_persisting(cx: &mut T
         page.select_series_subtitle(Some(0), cx);
         let selected = selection(page, cx);
         let command = begin_prepared_playback(page, selected);
-        page.finish_play_selected_media(command, Err(anyhow::anyhow!("unavailable")), cx);
+        page.finish_play_selected_media(None, command, Err(anyhow::anyhow!("unavailable")), cx);
         assert_eq!(
             selection(page, cx).selected_tracks.subtitle_stream_index,
             Some(9)
@@ -282,6 +282,7 @@ fn detail_subtitle_draft_moves_to_playback_request_without_persisting(cx: &mut T
         let selected = selection(page, cx);
         let command = begin_prepared_playback(page, selected);
         page.finish_play_selected_media(
+            None,
             command,
             Ok(ResolvedPlayback {
                 item_id: "resolved-item".into(),
@@ -766,7 +767,7 @@ fn changing_video_source_cancels_pending_playback_delivery_without_consuming_the
             cx.background_executor().timer(Duration::from_secs(1)).await;
             task_delivered.store(true, Ordering::SeqCst);
             page.update(cx, |page, cx| {
-                page.finish_play_selected_media(pending, Err(anyhow::anyhow!("late")), cx)
+                page.finish_play_selected_media(None, pending, Err(anyhow::anyhow!("late")), cx)
             })
             .ok();
         });
@@ -784,6 +785,7 @@ fn changing_video_source_cancels_pending_playback_delivery_without_consuming_the
         page.select_series_media_source(1, cx);
         page.select_series_media_source(0, cx);
         page.finish_play_selected_media(
+            None,
             command,
             Ok(ResolvedPlayback {
                 item_id: "late".into(),

@@ -48,6 +48,7 @@ impl PlaybackPage {
         let content_length = request.content_length;
         let (report_effects, queue_effects) = bind_ports(&request.emby, ports, cx);
 
+        let opening = std::time::Instant::now();
         let (video, error_message) = PlaybackBackendAdapter::start(
             BackendLoadRequest {
                 url: request.url.clone(),
@@ -66,6 +67,11 @@ impl PlaybackPage {
         };
 
         let mut page = Self {
+            launch: crate::player::launch::LaunchLog::begin(
+                request.launch_timing,
+                opening,
+                error_message.is_some(),
+            ),
             title: request.title,
             video,
             presentation: PlaybackPresentationState::new(

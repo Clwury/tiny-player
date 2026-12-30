@@ -124,6 +124,7 @@ impl PlaybackEvent {
 }
 
 pub struct PlaybackPage {
+    launch: super::launch::LaunchLog,
     title: SharedString,
     video: PlaybackBackendAdapter,
     presentation: PlaybackPresentationState,

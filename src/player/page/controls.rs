@@ -49,7 +49,12 @@ impl PlaybackPage {
                 self.presentation.frame.delivery = Default::default();
                 self.video.discard_pending_frames();
             }
-            self.video.command(effect.command)
+            let seek = effect.discard_frames.then(std::time::Instant::now);
+            let result = self.video.command(effect.command);
+            if let Some(started) = seek {
+                self.launch.seek(started, matches!(result, Some(Ok(()))));
+            }
+            result
         });
         if self.session.timeline().user_paused {
             self.presentation.frame.delivery = Default::default();
