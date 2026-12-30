@@ -282,6 +282,28 @@ impl VideoPresenter {
         }
     }
 
+    /// Best-effort Linux VA-API shader warmup for a known, fitted viewport.
+    /// This does not submit a media frame or advance presentation feedback.
+    #[cfg(target_os = "linux")]
+    pub fn prewarm_copyback(&mut self, info: &crate::PlaybackVideoInfo, output: RenderSize) {
+        let Some(target) = LibplaceboToneMapper::cold_copyback_target(info, output) else {
+            return;
+        };
+        self.sync_vo_queue_session();
+        let state = &self.render_worker.state;
+        let mut slot = state.slot.lock().expect("video render worker poisoned");
+        if !slot.shader_requested
+            && slot.can_accept_render()
+            && slot.completed_frames == 0
+            && slot.prewarm_request.is_none()
+            && slot.pending_imports == 0
+        {
+            slot.shader_requested = true;
+            slot.shader_prewarm = Some(target);
+            state.ready.notify_one();
+        }
+    }
+
     pub fn render_if_needed(&mut self, size: RenderSize) -> Result<Option<BgraImage>> {
         Ok(self
             .render_frame(size, VideoDestination::default())?
@@ -457,6 +479,10 @@ struct VideoRenderSlot {
     output: VideoOutputStats,
     requests: VecDeque<VideoRenderRequest>,
     prewarm_request: Option<(VulkanPrewarmTicket, Arc<VulkanDecodeDevice>)>,
+    #[cfg(target_os = "linux")]
+    shader_prewarm: Option<RenderSize>,
+    #[cfg(target_os = "linux")]
+    shader_requested: bool,
     rendering: bool,
     shutdown: bool,
     ready_results: usize,
@@ -502,6 +528,8 @@ struct VideoRenderWorkerSnapshot {
 
 enum VideoRenderWork {
     Render(VideoRenderRequest),
+    #[cfg(target_os = "linux")]
+    WarmShaders(RenderSize),
     #[cfg(target_os = "linux")]
     PollImports,
     #[cfg(target_os = "linux")]
@@ -625,6 +653,18 @@ impl VideoRenderWorker {
                             vo_queue.wake_presenter();
                             continue;
                         }
+                        #[cfg(target_os = "linux")]
+                        VideoRenderWork::WarmShaders(target) => {
+                            let started = Instant::now();
+                            let ok = LibplaceboToneMapper::warm_copyback_shaders(target).is_ok();
+                            tracing::debug!(
+                                ok,
+                                ?target,
+                                elapsed_ms = started.elapsed().as_secs_f64() * 1000.,
+                                "finished speculative VA-API shader warmup"
+                            );
+                            continue;
+                        }
                         VideoRenderWork::Prewarm { ticket, device } => {
                             let started = Instant::now();
                             #[cfg(target_os = "macos")]
@@ -729,6 +769,7 @@ impl VideoRenderWorker {
             .expect("video render worker poisoned");
         #[cfg(target_os = "linux")]
         {
+            slot.shader_prewarm = None;
             slot.discard_imports = true;
             self.state.ready.notify_one();
         }
@@ -870,14 +911,27 @@ impl VideoRenderState {
             if slot.ready_results == 0
                 && let Some(request) = slot.requests.pop_front()
             {
+                #[cfg(target_os = "linux")]
+                {
+                    slot.shader_prewarm = None;
+                }
                 slot.rendering = true;
                 return Some(VideoRenderWork::Render(request));
             }
             if let Some((ticket, device)) = slot.prewarm_request.take() {
+                #[cfg(target_os = "linux")]
+                {
+                    slot.shader_prewarm = None;
+                }
                 slot.rendering = true;
                 return Some(VideoRenderWork::Prewarm { ticket, device });
             }
             slot.rendering = false;
+            #[cfg(target_os = "linux")]
+            if let Some(target) = slot.shader_prewarm.take() {
+                // Leave room to enqueue a real frame while the driver compiles.
+                return Some(VideoRenderWork::WarmShaders(target));
+            }
             #[cfg(target_os = "linux")]
             let poll_imports = slot.pending_imports != 0 && slot.ready_results == 0;
             #[cfg(target_os = "linux")]
@@ -1439,6 +1493,47 @@ mod tests {
         };
         state.slot.lock().expect("test slot").rendering = rendering;
         state
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn shader_warmup_does_not_publish_or_block_frame_admission() {
+        let state = render_state(false);
+        let size = RenderSize {
+            width: 63,
+            height: 63,
+        };
+        state.slot.lock().unwrap().shader_prewarm = Some(size);
+        assert!(
+            matches!(state.take_work(false), Some(VideoRenderWork::WarmShaders(s)) if s == size)
+        );
+        assert_eq!(state.snapshot().ready_results, 0);
+        assert_eq!(
+            state.enqueue_render(test_render_request(8)),
+            VideoRenderEnqueueResult::Queued
+        );
+        assert_eq!(take_render_generation(&state), 8);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn actual_render_or_discard_supersedes_pending_shader_prewarm() {
+        let mut presenter = presenter_with_manual_render_worker(VideoOutputQueue::default());
+        let size = RenderSize {
+            width: 63,
+            height: 63,
+        };
+        let state = presenter.render_worker.state.clone();
+        state.slot.lock().unwrap().shader_prewarm = Some(size);
+        presenter.discard_pending_frames();
+        assert!(state.slot.lock().unwrap().shader_prewarm.is_none());
+        state.slot.lock().unwrap().shader_prewarm = Some(size);
+        assert_eq!(
+            state.enqueue_render(test_render_request(17)),
+            VideoRenderEnqueueResult::Queued
+        );
+        assert_eq!(take_render_generation(&state), 17);
+        assert!(state.slot.lock().unwrap().shader_prewarm.is_none());
     }
 
     fn take_render_generation(state: &VideoRenderState) -> u64 {

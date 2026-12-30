@@ -80,6 +80,7 @@ impl PlaybackPage {
         ) else {
             return;
         };
+        self.presentation.frame.delivery = Default::default();
         self.close_track_select(cx);
         self.close_episode_list(cx);
         if !self.session.pause_for_queue(
@@ -93,7 +94,7 @@ impl PlaybackPage {
         self.release_power_if_idle();
         self.report_playback_progress(true);
         let languages = crate::player::PlaybackLanguagePreferences::get(cx);
-        let saved_tracks = effect::preference_key(&command.queue)
+        let saved_tracks = effect::preference_key(&command)
             .map(|key| {
                 crate::settings::binding::PlaybackTrackPreferences::get(&self.emby.server, &key, cx)
             })
@@ -106,7 +107,7 @@ impl PlaybackPage {
                 Entry::Queue
             };
             let (result, timing) = PlaybackLaunchTiming::measure(entry, started, || {
-                effect::resolve(gateway.as_ref(), &command.queue, languages, saved_tracks)
+                effect::resolve(gateway.as_ref(), &command, languages, saved_tracks)
             });
             (command, result, timing)
         });

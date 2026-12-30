@@ -33,6 +33,9 @@ mod model;
 mod output;
 #[path = "audio/queue.rs"]
 mod queue;
+#[cfg(target_os = "linux")]
+#[path = "audio/recovery.rs"]
+mod recovery;
 #[path = "audio/sample_format.rs"]
 mod sample_format;
 #[path = "audio/service_watchdog.rs"]

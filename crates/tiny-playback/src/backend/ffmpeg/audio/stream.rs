@@ -12,7 +12,15 @@ pub(in crate::backend::ffmpeg::audio) fn build_audio_output_stream<T>(
 where
     T: SizedSample + FromSample<f32> + Send + 'static,
 {
-    let error_callback = |error| tracing::warn!(%error, "native audio output stream error");
+    #[cfg(target_os = "linux")]
+    let errors = Arc::clone(&shared);
+    let error_callback = move |error| {
+        #[cfg(target_os = "linux")]
+        if !errors.report_stream_error(&error) {
+            return;
+        }
+        tracing::warn!(%error, "native audio output stream error");
+    };
     device.build_output_stream(
         config,
         move |data: &mut [T], info| fill_audio_output_with_timing(data, info, &shared),

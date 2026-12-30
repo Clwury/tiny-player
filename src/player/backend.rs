@@ -16,12 +16,15 @@ use tiny_playback::{
 pub(super) trait PlaybackDriver {
     fn command(&mut self, command: BackendCommand) -> Result<()>;
     fn poll_events(&mut self) -> Vec<BackendEvent>;
+    fn presented_position_seconds(&self) -> Option<f64>;
     fn create_presenter(&self) -> anyhow::Result<Box<dyn FramePresenter>>;
 }
 
 pub(super) trait FramePresenter {
     fn set_wakeup(&mut self, sender: async_channel::Sender<()>);
     fn prewarm(&mut self);
+    #[cfg(target_os = "linux")]
+    fn prewarm_copyback(&mut self, _info: &tiny_playback::PlaybackVideoInfo, _target: RenderSize) {}
     fn render(
         &mut self,
         size: RenderSize,
@@ -119,9 +122,22 @@ impl PlaybackBackendAdapter {
             .map(|backend| backend.poll_events())
             .unwrap_or_default()
     }
+    pub(super) fn presented_position_seconds(&self) -> Option<f64> {
+        self.resources.owner()?.presented_position_seconds()
+    }
     pub(super) fn prewarm(&mut self) {
         if let Some(presenter) = self.resources.dependent_mut() {
             presenter.prewarm();
+        }
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn prewarm_copyback(
+        &mut self,
+        info: &tiny_playback::PlaybackVideoInfo,
+        target: RenderSize,
+    ) {
+        if let Some(presenter) = self.resources.dependent_mut() {
+            presenter.prewarm_copyback(info, target);
         }
     }
     pub(super) fn video_wakeups(&mut self) -> Option<async_channel::Receiver<()>> {

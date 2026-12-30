@@ -9,6 +9,106 @@ fn buffered_state() -> HttpRingCacheState {
     state
 }
 
+fn tail_state() -> HttpRingCacheState {
+    let mut state = HttpRingCacheState::new_with_config(0, HttpCacheConfig::for_test(256 * 1024))
+        .with_content_len_hint(Some(4_000_000));
+    assert!(state.append_at(0, &[1; 16 * 1024]));
+    state
+}
+
+fn dispatch_tail(state: &mut HttpRingCacheState, offset: u64) -> u64 {
+    state.note_seek_offset(offset, HttpCacheRangeKind::TailMetadataProbe);
+    state.side_read_demand = Some(offset);
+    assert!(state.queue_read_miss_at(offset));
+    let request = state.take_side_download_request().unwrap();
+    assert!(request.contains(offset));
+    request.offset
+}
+
+#[test]
+fn tiny_tail_probe_retains_the_adjacent_index_for_a_later_playback_seek() {
+    let mut state = tail_state();
+    let end = 4_000_000;
+    let start = dispatch_tail(&mut state, end - 670);
+    assert_eq!(start, end - 16 * 1024);
+    let request = state.side_download_active[0];
+    assert_eq!(request.end_offset, end);
+    assert!(state.append_retained_at(start, &[7; 16 * 1024], request.range_kind));
+    state.finish_side_download_request(request, true);
+    state.finish_metadata_probe();
+    let index = end - 9035;
+    state.note_seek_offset(index, HttpCacheRangeKind::Playback);
+    state.restart_at(index);
+    assert_eq!(
+        state.splice_retained_playback_at_active_end(index),
+        Some(end)
+    );
+}
+
+#[test]
+fn split_tail_response_survives_the_gap_between_avio_reads() {
+    let mut state = tail_state();
+    state.set_reader_offset(state.next_offset);
+    let end = 4_000_000;
+    let start = dispatch_tail(&mut state, end - 670);
+    let request = state.side_download_active[0];
+    assert!(state.append_retained_at(start, &[7; 16 * 1024 - 200], request.range_kind));
+    // A partial AVIO read drops its demand before the next read of the suffix.
+    state.side_read_demand = None;
+    state.maintain_side_downloads(Instant::now());
+    assert_eq!(state.side_download_active, [request]);
+    state.side_read_demand = Some(end - 200);
+    assert!(!state.queue_read_miss_at(end - 200));
+    assert!(state.side_download_requests.is_empty());
+    state.side_read_demand = Some(100_000);
+    state.maintain_side_downloads(Instant::now());
+    assert!(state.side_download_active.is_empty());
+}
+
+#[test]
+fn tail_probe_leaves_ordinary_reads_and_small_budgets_alone() {
+    let offset = 4_000_000 - 670;
+    let mut state = tail_state();
+    state.finish_metadata_probe();
+    state.side_read_demand = Some(offset);
+    assert!(state.request_side_download_at(offset, HttpCacheRangeKind::Playback));
+    assert_eq!(state.take_side_download_request().unwrap().offset, offset);
+
+    let mut unknown = tail_state();
+    unknown.content_len = None;
+    assert_eq!(dispatch_tail(&mut unknown, offset), offset);
+    assert_eq!(
+        dispatch_tail(&mut tail_state(), offset - 4096),
+        offset - 4096
+    );
+    assert_eq!(dispatch_tail(&mut buffered_state(), 999_330), 999_330);
+    let mut small = tail_state();
+    small.config.range_request_bytes = 1024;
+    assert_eq!(dispatch_tail(&mut small, offset), offset);
+}
+
+#[test]
+fn optional_tail_prefix_skips_cached_requested_or_failed_bytes() {
+    let offset = 4_000_000 - 670;
+    let prefix = offset - 8192;
+    let mut cached = tail_state();
+    assert!(cached.append_retained_at(prefix, b"index", HttpCacheRangeKind::Playback));
+    assert_eq!(dispatch_tail(&mut cached, offset), offset);
+
+    let mut state = tail_state();
+    state.config.range_request_bytes = 1024;
+    assert!(state.request_side_download_at(prefix, HttpCacheRangeKind::TailMetadataProbe));
+    state.config.range_request_bytes = 32 * 1024;
+    let mut failed = tail_state();
+    let request = state.side_download_requests[0];
+    failed.record_side_download_error(request, prefix, "unavailable".into());
+    assert_eq!(dispatch_tail(&mut failed, offset), offset);
+    assert_eq!(dispatch_tail(&mut state, offset), offset);
+    state.finish_metadata_probe();
+    assert!(state.side_download_active.is_empty());
+    assert!(state.side_download_requests.is_empty());
+}
+
 #[test]
 fn side_ranges_download_only_the_prefix_before_an_overlapping_request() {
     let mut state = buffered_state();

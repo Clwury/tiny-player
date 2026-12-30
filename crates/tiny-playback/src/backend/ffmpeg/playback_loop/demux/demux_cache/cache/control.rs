@@ -517,6 +517,11 @@ impl DemuxPacketCache {
             emit
         };
         self.shared.send_cache_state_emit(emit.into_emit());
+        // Create the worker outside the cache lock on the first live opt-in.
+        // Until it opens the file, admission still uses the memory-only budget.
+        if let Err(error) = self.shared.start_storage_worker() {
+            tracing::warn!(%error, "could not enable demux disk cache, keeping memory-only playback");
+        }
     }
 
     pub(in crate::backend::ffmpeg::playback_loop) fn wait_until_initial_cache_fill(

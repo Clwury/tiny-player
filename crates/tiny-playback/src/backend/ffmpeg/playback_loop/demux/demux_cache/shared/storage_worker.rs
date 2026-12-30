@@ -44,23 +44,29 @@ impl DemuxPacketCacheShared {
     pub(in crate::backend::ffmpeg::playback_loop::demux_cache) fn start_storage_worker(
         self: &Arc<Self>,
     ) -> Result<(), String> {
-        if self.disk_worker_started.swap(true, Ordering::AcqRel) {
+        if self.disk_worker_started.load(Ordering::Acquire) {
             return Ok(());
         }
-        self.state
-            .lock()
-            .expect("demux cache poisoned")
-            .disk_worker_active = true;
+        {
+            let mut state = self.state.lock().expect("demux cache poisoned");
+            // A memory-only session has no disk reads, writes or maintenance.
+            // Once started, keep servicing cold packets even after disabling writes.
+            if state.disk_cache.is_none() && state.pending_disk_config.is_none() {
+                return Ok(());
+            }
+            if self.disk_worker_started.swap(true, Ordering::AcqRel) {
+                return Ok(());
+            }
+            state.disk_worker_active = true;
+        }
         let weak = Arc::downgrade(self);
         if let Err(error) = thread::Builder::new()
             .name("tiny-demux-disk-cache".into())
             .spawn(move || run_storage_worker(weak))
         {
+            let mut state = self.state.lock().expect("demux cache poisoned");
+            state.disk_worker_active = false;
             self.disk_worker_started.store(false, Ordering::Release);
-            self.state
-                .lock()
-                .expect("demux cache poisoned")
-                .disk_worker_active = false;
             return Err(format!("创建磁盘缓存工作线程失败：{error}"));
         }
         Ok(())

@@ -311,6 +311,10 @@ pub struct MediaSource {
 }
 
 impl MediaSource {
+    pub(crate) fn playback_source_id(&self) -> Option<&str> {
+        non_empty_str(self.id.as_deref())
+    }
+
     pub(crate) fn playback_item_id<'a>(&'a self, list_item_id: &'a str) -> &'a str {
         non_empty_str(self.item_id.as_deref()).unwrap_or(list_item_id)
     }

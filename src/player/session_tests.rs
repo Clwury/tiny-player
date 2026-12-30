@@ -140,7 +140,7 @@ fn restart_reduces_timeline_before_start_report_and_only_starts_once() {
 }
 
 #[test]
-fn failure_captures_drag_pause_and_seek_before_clearing_activity_and_cancels_queue() {
+fn failure_keeps_last_known_position_before_clearing_activity_and_cancels_queue() {
     for event in [
         BackendEventKind::LoadFailed("load".into()),
         BackendEventKind::Fatal("fatal".into()),
@@ -160,11 +160,11 @@ fn failure_captures_drag_pause_and_seek_before_clearing_activity_and_cancels_que
         };
         assert!(stop.failed && stop.can_seek);
         assert!(!stop.is_paused);
-        assert_eq!(stop.position_ticks, 411_234_567);
+        assert_eq!(stop.position_ticks, 25_000_000);
         assert_eq!(stop.play_session_id.as_deref(), Some("session"));
         let update = result.reporting[0].update.as_ref().unwrap();
         assert_eq!(update.list_item_id, "grouped-0");
-        assert_eq!(update.position_ticks, 411_234_567);
+        assert_eq!(update.position_ticks, 25_000_000);
         assert!(update.failed && !update.ended);
         assert!(matches!(result.action, BackendAction::Failed));
         assert!(!controller.timeline.loaded && !controller.timeline.ended);
@@ -191,6 +191,163 @@ fn failure_captures_drag_pause_and_seek_before_clearing_activity_and_cancels_que
                 .is_empty()
         );
     }
+}
+
+#[test]
+fn unconfirmed_seek_never_reaches_progress_failure_or_home() {
+    let mut session = controller();
+    session.reduce_backend(BackendEventKind::PlaybackRestart, context());
+    for target in [70.0, 35.0] {
+        session.dispatch_control(
+            PlaybackIntent::Seek {
+                position: target,
+                mode: tiny_playback::PlaybackSeekMode::Precise,
+            },
+            |_| Some(Ok(())),
+        );
+        // FFmpeg echoes the requested position before it has delivered any frame.
+        session.reduce_backend(BackendEventKind::PositionChanged(target), context());
+        assert_eq!(session.timeline.position, Some(target));
+        let update = session.report(ReportingIntent::Progress { force: true }, &context());
+        let PlaybackReport::Progress(progress) = update.command.as_ref().unwrap().report() else {
+            panic!("expected progress");
+        };
+        assert_eq!(progress.position_ticks, 25_000_000);
+    }
+    session.reduce_backend(BackendEventKind::PlaybackRestart, context());
+    session.reduce_backend(BackendEventKind::PositionChanged(35.1), context());
+    let close = session.render_failed("lost device".into(), context());
+    let PlaybackReport::Stopped(stop) = close.command.as_ref().unwrap().report() else {
+        panic!("expected stop");
+    };
+    assert_eq!(stop.position_ticks, 25_000_000);
+    assert_eq!(close.update.unwrap().position_ticks, 25_000_000);
+}
+
+#[test]
+fn seek_reports_first_presented_timestamp_including_backwards_and_paused_seeks() {
+    let mut session = controller();
+    session.reduce_backend(BackendEventKind::PlaybackRestart, context());
+    for (target, landed) in [(70.0, 68.125), (12.0, 11.5)] {
+        session.dispatch_control(
+            PlaybackIntent::Seek {
+                position: target,
+                mode: tiny_playback::PlaybackSeekMode::Fast,
+            },
+            |_| Some(Ok(())),
+        );
+        let restart = session.reduce_backend(BackendEventKind::PlaybackRestart, context());
+        assert!(restart.reporting.is_empty());
+        assert!(!session.video_frame_presented(None));
+        assert!(session.video_frame_presented(Some(landed)));
+        assert!(!session.video_frame_presented(Some(landed)));
+        let update = session.report(ReportingIntent::Progress { force: true }, &context());
+        let PlaybackReport::Progress(progress) = update.command.as_ref().unwrap().report() else {
+            panic!("expected progress");
+        };
+        assert_eq!(progress.position_ticks, (landed * 10_000_000.0) as u64);
+        session.reduce_backend(BackendEventKind::Pause(true), context());
+    }
+    session.dispatch_control(PlaybackIntent::PreviewSeek(80.0), |_| unreachable!());
+    let close = session.report(
+        ReportingIntent::Close {
+            failed: false,
+            ended: false,
+        },
+        &context(),
+    );
+    assert_eq!(close.update.unwrap().position_ticks, 115_000_000);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires VA-API and Vulkan; renders a local video-only fixture"]
+fn vaapi_seek_reports_delivered_frames_before_and_after_a_paused_seek() {
+    use std::time::{Duration, Instant};
+    use tiny_playback::{
+        BackendControl, BackendLoadRequest, FfmpegBackend, HardwareDecodeMode, PlaybackCacheConfig,
+        VideoPresenter,
+    };
+
+    let mut backend = FfmpegBackend::new().unwrap();
+    let mut presenter = VideoPresenter::new(backend.video_output()).unwrap();
+    let mut session = controller();
+    backend
+        .load(BackendLoadRequest {
+            url: concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/crates/tiny-playback/src/backend/ffmpeg/codec/tests/data/vaapi_h264_long.mkv"
+            )
+            .into(),
+            http_headers: vec![],
+            content_length: None,
+            start_position_seconds: 2.5,
+            selected_tracks: Default::default(),
+            cache_config: PlaybackCacheConfig {
+                hardware_decode: HardwareDecodeMode::ForceVaapi,
+                demuxer_cache_wait: false,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    backend.pause().unwrap();
+    let mut previous = 25_000_000;
+    for target in [2.5, 13.25, 3.75] {
+        if target != 2.5 {
+            session.dispatch_control(
+                PlaybackIntent::Seek {
+                    position: target,
+                    mode: tiny_playback::PlaybackSeekMode::Precise,
+                },
+                |effect| {
+                    presenter.discard_pending_frames();
+                    Some(backend.command(effect.command))
+                },
+            );
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            assert!(Instant::now() < deadline, "timeout at {target}");
+            for event in backend.poll_events() {
+                let result = session.reduce_backend(event.kind, context());
+                assert!(!matches!(
+                    result.action,
+                    BackendAction::Failed | BackendAction::Ended { .. }
+                ));
+            }
+            presenter.prewarm_if_needed();
+            if presenter
+                .render_if_needed(RenderSize {
+                    width: 320,
+                    height: 180,
+                })
+                .unwrap()
+                .is_some()
+                && let Some(pts) = backend.presented_position_seconds()
+            {
+                assert!((pts - target).abs() < 0.1, "{pts} vs {target}");
+                assert_eq!(
+                    session.report_position,
+                    Some(previous as f64 / 10_000_000.0)
+                );
+                assert_eq!(session.video_frame_presented(Some(pts)), target != 2.5);
+                let update = session.report(ReportingIntent::Progress { force: true }, &context());
+                let PlaybackReport::Progress(progress) = update.command.as_ref().unwrap().report()
+                else {
+                    panic!("expected progress")
+                };
+                eprintln!(
+                    "target={target} delivered={pts} reported_ticks={}",
+                    progress.position_ticks
+                );
+                assert_eq!(progress.position_ticks, (pts * 10_000_000.0).round() as u64);
+                previous = progress.position_ticks;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(3));
+        }
+    }
+    backend.stop().unwrap();
 }
 
 #[test]

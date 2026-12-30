@@ -27,6 +27,7 @@ use tiny_playback::{
 
 mod backend_events;
 mod controls;
+mod delivery;
 mod diagnostics;
 mod episodes;
 mod fullscreen;

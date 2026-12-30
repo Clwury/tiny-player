@@ -138,9 +138,16 @@ fn log_initial_sync_observation(
     output_scheduler: &mut PlaybackOutputScheduler,
     session_id: PlaybackSessionId,
     observation: InitialSyncLogObservation,
-    initial_prefetch_target_nsecs: Option<u64>,
     now: Instant,
 ) {
+    let completed = output_scheduler
+        .initial_sync_log_state
+        .as_ref()
+        .filter(|state| {
+            state.observation.same_attempt(&observation)
+                && state.observation.blocked_on != observation.blocked_on
+        })
+        .map(|state| (state.reason_since, state.observation.blocked_on));
     let decision = output_scheduler.observe_initial_sync_log(observation, now);
     let (log_kind, repeated_observations) = match decision {
         InitialSyncLogDecision::Changed { suppressed_repeats } => ("changed", suppressed_repeats),
@@ -149,8 +156,16 @@ fn log_initial_sync_observation(
         } => ("summary", repeated_observations),
         InitialSyncLogDecision::Suppressed => return,
     };
+    let Some(state) = output_scheduler.initial_sync_log_state.as_ref() else {
+        return;
+    };
     tracing::debug!(
         session_id = ?session_id,
+        seek_generation = observation.seek_generation,
+        sync_elapsed_ms = now.saturating_duration_since(state.started_at).as_secs_f64() * 1000.0,
+        reason_elapsed_ms = now.saturating_duration_since(state.reason_since).as_secs_f64() * 1000.0,
+        previous_reason = ?completed.map(|(_, reason)| reason),
+        previous_reason_ms = ?completed.map(|(since, _)| now.saturating_duration_since(since).as_secs_f64() * 1000.0),
         target = observation.target_nsecs,
         first_video = ?observation.first_video_nsecs,
         first_audio = ?observation.first_audio_nsecs,
@@ -158,7 +173,7 @@ fn log_initial_sync_observation(
         strict_video = ?observation.strict_video_nsecs,
         decoded_audio = ?observation.decoded_audio_nsecs,
         demux_min = ?observation.demux_min_nsecs,
-        initial_prefetch_target_ms = ?initial_prefetch_target_nsecs
+        initial_prefetch_target_ms = ?observation.prefetch_target_nsecs
             .map(|target| target as f64 / 1_000_000.0),
         blocked_on = observation.blocked_on,
         due_kind = observation.due_kind.as_str(),
@@ -754,6 +769,8 @@ where
             );
             timing.waterline = stage_started_at.elapsed();
             let observation = InitialSyncLogObservation {
+                seek_generation: control.seek_generation(),
+                prefetch_target_nsecs: initial_prefetch_target_nsecs,
                 target_nsecs: fallback_timeline_nsecs,
                 first_video_nsecs: None,
                 first_audio_nsecs: output_scheduler
@@ -767,13 +784,7 @@ where
                 blocked_on: "no_video_frame",
                 due_kind: output_service_demand,
             };
-            log_initial_sync_observation(
-                output_scheduler,
-                session_id,
-                observation,
-                initial_prefetch_target_nsecs,
-                Instant::now(),
-            );
+            log_initial_sync_observation(output_scheduler, session_id, observation, Instant::now());
         }
         let empty_queue_status = if output_scheduler.playback_output_state.restart_pending() {
             OutputGateResumeStatus::WaitingForDecodedVideo
@@ -1013,6 +1024,8 @@ where
             output_scheduler,
             session_id,
             InitialSyncLogObservation {
+                seek_generation: control.seek_generation(),
+                prefetch_target_nsecs: initial_prefetch_target_nsecs,
                 target_nsecs: fallback_timeline_nsecs,
                 first_video_nsecs,
                 first_audio_nsecs: sync_decision.audio_start_timeline_nsecs,
@@ -1027,7 +1040,6 @@ where
                     .unwrap_or("none"),
                 due_kind: output_service_demand,
             },
-            initial_prefetch_target_nsecs,
             now,
         );
         match evaluation.admission {

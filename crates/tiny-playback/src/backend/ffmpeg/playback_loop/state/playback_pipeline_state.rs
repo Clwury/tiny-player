@@ -1272,6 +1272,30 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prepared_first_frame_wait_only_limits_full_copyback_input() {
+        let target = duration_nsecs(super::super::AUDIO_VIDEO_QUEUE_TARGET_DURATION);
+        let mut snapshot = output_snapshot(true, 15);
+        snapshot.first_frame_presented = true;
+        snapshot.queued_video_contiguous_forward_nsecs = Some(target);
+        assert!(snapshot.hold_copyback_input(true, false, true));
+        assert!(!snapshot.hold_copyback_input(false, false, true));
+        assert!(!snapshot.hold_copyback_input(true, true, true));
+        assert!(!snapshot.hold_copyback_input(true, false, false));
+        snapshot.first_frame_presented = false;
+        assert!(!snapshot.hold_copyback_input(true, false, true));
+        snapshot.first_frame_presented = true;
+        snapshot.initial_av_start_pending = false;
+        assert!(!snapshot.hold_copyback_input(true, false, true));
+        snapshot.initial_av_start_pending = true;
+        snapshot.queued_video_duration_nsecs = target * 2;
+        for forward in [None, Some(target - 1)] {
+            snapshot.queued_video_contiguous_forward_nsecs = forward;
+            assert!(!snapshot.hold_copyback_input(true, false, true));
+        }
+    }
+
     #[test]
     fn cache_pause_drains_four_worker_results_before_waiting() {
         let mut decode = VideoDecodeWorkerSnapshot {

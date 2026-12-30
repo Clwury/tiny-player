@@ -9,6 +9,7 @@ const PLAYBACK_FEEDBACK_HIDE_DELAY: Duration = Duration::from_secs(2);
 pub(super) struct PlaybackPresentationState {
     pub(super) focus_handle: FocusHandle,
     pub(super) frame: PlaybackFrameState,
+    pub(super) loading_log: render::LoadingLog,
     pub(super) timeline_presentation: PlaybackTimelinePresentation,
     pub(super) presentation_timers: PresentationEffects,
     pub(super) download_speed: controls::DownloadSpeedDisplay,
@@ -35,6 +36,7 @@ impl PlaybackPresentationState {
         Self {
             focus_handle,
             frame: Default::default(),
+            loading_log: Default::default(),
             timeline_presentation: Default::default(),
             presentation_timers: PresentationEffects::new(identity),
             download_speed: Default::default(),
@@ -85,6 +87,7 @@ pub(super) enum WindowDragState {
 #[derive(Default)]
 pub(super) struct PlaybackFrameState {
     pub(super) redraws: video_updates::Redraws,
+    pub(super) delivery: delivery::DeliveryLog,
     #[cfg(target_os = "linux")]
     fullscreen_transition: Option<(std::time::Instant, RenderSize)>,
     #[cfg(target_os = "linux")]
@@ -233,6 +236,7 @@ impl PlaybackPage {
     }
 
     pub(super) fn clear_visible_frame(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+        self.presentation.frame.delivery = Default::default();
         #[cfg(target_os = "linux")]
         {
             self.presentation.frame.fullscreen_transition = None;

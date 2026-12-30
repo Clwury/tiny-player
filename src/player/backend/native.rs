@@ -9,6 +9,9 @@ impl super::PlaybackDriver for FfmpegBackend {
         // FFmpeg filters stale worker session IDs before returning these events.
         BackendControl::poll_events(self)
     }
+    fn presented_position_seconds(&self) -> Option<f64> {
+        FfmpegBackend::presented_position_seconds(self)
+    }
     fn create_presenter(&self) -> anyhow::Result<Box<dyn super::FramePresenter>> {
         Ok(Box::new(tiny_playback::VideoPresenter::new(
             self.video_output(),
@@ -24,6 +27,14 @@ impl super::FramePresenter for tiny_playback::VideoPresenter {
     }
     fn prewarm(&mut self) {
         self.prewarm_if_needed();
+    }
+    #[cfg(target_os = "linux")]
+    fn prewarm_copyback(
+        &mut self,
+        info: &tiny_playback::PlaybackVideoInfo,
+        target: tiny_playback::RenderSize,
+    ) {
+        tiny_playback::VideoPresenter::prewarm_copyback(self, info, target);
     }
     fn render(
         &mut self,

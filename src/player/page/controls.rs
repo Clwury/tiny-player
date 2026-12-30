@@ -46,6 +46,7 @@ impl PlaybackPage {
     ) -> crate::player::session::ControlUpdate {
         let update = self.session.dispatch_control(intent, |effect| {
             if effect.discard_frames {
+                self.presentation.frame.delivery = Default::default();
                 self.video.discard_pending_frames();
             }
             let seek = effect.discard_frames.then(std::time::Instant::now);
@@ -55,6 +56,9 @@ impl PlaybackPage {
             }
             result
         });
+        if self.session.timeline().user_paused {
+            self.presentation.frame.delivery = Default::default();
+        }
         self.release_power_if_idle();
         if update.close_track_menu {
             self.presentation.track_select_open = None;

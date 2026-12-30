@@ -81,7 +81,8 @@ fn page_timer_repeats_at_ten_seconds_deduplicates_and_cancels_at_close(
     );
     cx.run_until_parked();
     page.update(cx, |page, _| {
-        page.session.timeline_mut().position = Some(50.0)
+        page.session.timeline_mut().position = Some(50.0);
+        page.session.video_frame_presented(Some(50.0));
     });
     cx.executor().advance_clock(Duration::from_secs(9));
     cx.run_until_parked();
@@ -137,6 +138,101 @@ fn page_timer_repeats_at_ten_seconds_deduplicates_and_cancels_at_close(
     cx.executor().advance_clock(PROGRESS_INTERVAL * 3);
     cx.run_until_parked();
     assert!(rx.try_recv().is_err());
+}
+
+#[gpui::test]
+fn unconfirmed_drag_never_reaches_timer_stop_or_home(cx: &mut gpui::TestAppContext) {
+    let (page, cx) = test_support::playback_window(cx);
+    let rx = install(&page, cx);
+    page.update(cx, |page, cx| page.handle_playback_restart_reporting(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        recv(&rx),
+        Report::Started {
+            position: 450_000_000
+        }
+    );
+    page.update(cx, |page, cx| {
+        page.dispatch_control(
+            crate::player::session::PlaybackIntent::PreviewSeek(1700.0),
+            cx,
+        );
+    });
+    cx.executor().advance_clock(PROGRESS_INTERVAL);
+    cx.run_until_parked();
+    let update = page.update(cx, |page, _| page.close_playback_reporting(false, false));
+    cx.run_until_parked();
+    assert_eq!(
+        recv(&rx),
+        Report::Stopped {
+            position: 450_000_000
+        }
+    );
+    assert_eq!(recv(&rx), Report::Released);
+    assert_eq!(update.position_ticks, 450_000_000);
+}
+
+#[gpui::test]
+fn seek_progress_waits_for_a_frame_and_uses_its_timestamp(cx: &mut gpui::TestAppContext) {
+    use crate::player::backend::test_support::{FakeState, adapter};
+    use std::{cell::RefCell, rc::Rc};
+    use tiny_playback::{BackendEvent, BgraImage};
+    let (page, cx) = test_support::playback_window(cx);
+    let rx = install(&page, cx);
+    page.update(cx, |page, cx| page.handle_playback_restart_reporting(cx));
+    cx.run_until_parked();
+    assert!(matches!(recv(&rx), Report::Started { .. }));
+    let state = Rc::new(RefCell::new(FakeState::default()));
+    cx.update(|window, cx| {
+        page.update(cx, |page, cx| {
+            page.video = adapter(state.clone(), true);
+            page.presentation.frame.source_size = Some(RenderSize {
+                width: 2,
+                height: 1,
+            });
+            page.presentation.frame.viewport_bounds = Some(Bounds::new(
+                gpui::point(px(0.), px(0.)),
+                gpui::size(px(640.), px(360.)),
+            ));
+            page.seek_to_position(80.0, window, cx);
+            state.borrow_mut().events.push(BackendEvent::new(
+                Default::default(),
+                BackendEventKind::PlaybackRestart,
+            ));
+            page.poll_backend(window, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(rx.try_recv().is_err());
+    cx.update(|window, cx| {
+        page.update(cx, |page, cx| {
+            state.borrow_mut().presented_position = Some(79.875);
+            state
+                .borrow_mut()
+                .frames
+                .push_back(BgraImage::new(vec![0; 8], 2, 1).unwrap());
+            page.poll_backend(window, cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        recv(&rx),
+        Report::Progress {
+            position: 798_750_000,
+            paused: false,
+            muted: false
+        }
+    );
+    let update = page.update(cx, |page, _| page.close_playback_reporting(false, false));
+    cx.run_until_parked();
+    assert_eq!(update.position_ticks, 798_750_000);
+    assert_eq!(
+        recv(&rx),
+        Report::Stopped {
+            position: 798_750_000
+        }
+    );
+    assert_eq!(recv(&rx), Report::Released);
 }
 
 #[gpui::test]

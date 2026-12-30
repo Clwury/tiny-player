@@ -73,7 +73,6 @@ impl AudioOutput {
             Arc::clone(&control),
             Arc::clone(&timeline),
         ));
-        let config: cpal::StreamConfig = supported_config.clone().into();
         let sample_format = supported_config.sample_format();
         let sample_format_name = format!("{sample_format:?}").to_ascii_lowercase();
         tracing::debug!(
@@ -83,42 +82,7 @@ impl AudioOutput {
             ?sample_format,
             "selected native audio output config"
         );
-        let stream = match sample_format {
-            cpal::SampleFormat::I8 => {
-                build_audio_output_stream::<i8>(&device, &config, shared.clone())
-            }
-            cpal::SampleFormat::I16 => {
-                build_audio_output_stream::<i16>(&device, &config, shared.clone())
-            }
-            cpal::SampleFormat::I32 => {
-                build_audio_output_stream::<i32>(&device, &config, shared.clone())
-            }
-            cpal::SampleFormat::I64 => {
-                build_audio_output_stream::<i64>(&device, &config, shared.clone())
-            }
-            cpal::SampleFormat::U8 => {
-                build_audio_output_stream::<u8>(&device, &config, shared.clone())
-            }
-            cpal::SampleFormat::U16 => {
-                build_audio_output_stream::<u16>(&device, &config, shared.clone())
-            }
-            cpal::SampleFormat::U32 => {
-                build_audio_output_stream::<u32>(&device, &config, shared.clone())
-            }
-            cpal::SampleFormat::U64 => {
-                build_audio_output_stream::<u64>(&device, &config, shared.clone())
-            }
-            cpal::SampleFormat::F32 => {
-                build_audio_output_stream::<f32>(&device, &config, shared.clone())
-            }
-            cpal::SampleFormat::F64 => {
-                build_audio_output_stream::<f64>(&device, &config, shared.clone())
-            }
-            sample_format => {
-                return Err(format!("暂不支持的系统音频采样格式：{sample_format:?}"));
-            }
-        }
-        .map_err(|error| format!("创建系统音频输出流失败：{error}"))?;
+        let stream = Self::open_stream(&device, &supported_config, &shared)?;
         let queue = Arc::new(AudioQueueShared::with_timeline(
             Arc::clone(&control),
             Arc::clone(&timeline),
@@ -144,6 +108,11 @@ impl AudioOutput {
             service_telemetry,
             service_watchdog: Some(service_watchdog),
             _stream: Some(stream),
+            #[cfg(target_os = "linux")]
+            recovery: Some(super::recovery::StreamRecovery::new(
+                device,
+                supported_config,
+            )),
             stream_active: std::sync::atomic::AtomicBool::new(false),
             stream_play_count: std::sync::atomic::AtomicU64::new(0),
             stream_pause_count: std::sync::atomic::AtomicU64::new(0),
@@ -154,6 +123,29 @@ impl AudioOutput {
             sample_format: sample_format_name,
             device_name,
         })
+    }
+
+    pub(super) fn open_stream(
+        device: &cpal::Device,
+        supported: &cpal::SupportedStreamConfig,
+        shared: &Arc<AudioShared>,
+    ) -> Result<cpal::Stream, String> {
+        let config = supported.config();
+        let build = match supported.sample_format() {
+            cpal::SampleFormat::I8 => build_audio_output_stream::<i8>,
+            cpal::SampleFormat::I16 => build_audio_output_stream::<i16>,
+            cpal::SampleFormat::I32 => build_audio_output_stream::<i32>,
+            cpal::SampleFormat::I64 => build_audio_output_stream::<i64>,
+            cpal::SampleFormat::U8 => build_audio_output_stream::<u8>,
+            cpal::SampleFormat::U16 => build_audio_output_stream::<u16>,
+            cpal::SampleFormat::U32 => build_audio_output_stream::<u32>,
+            cpal::SampleFormat::U64 => build_audio_output_stream::<u64>,
+            cpal::SampleFormat::F32 => build_audio_output_stream::<f32>,
+            cpal::SampleFormat::F64 => build_audio_output_stream::<f64>,
+            format => return Err(format!("暂不支持的系统音频采样格式：{format:?}")),
+        };
+        build(device, &config, shared.clone())
+            .map_err(|error| format!("创建系统音频输出流失败：{error}"))
     }
 
     #[cfg(test)]
@@ -184,6 +176,8 @@ impl AudioOutput {
             service_telemetry,
             service_watchdog: None,
             _stream: None,
+            #[cfg(target_os = "linux")]
+            recovery: None,
             stream_active: std::sync::atomic::AtomicBool::new(false),
             stream_play_count: std::sync::atomic::AtomicU64::new(0),
             stream_pause_count: std::sync::atomic::AtomicU64::new(0),

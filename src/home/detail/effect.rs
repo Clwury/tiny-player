@@ -46,7 +46,7 @@ pub(super) fn run_playback(
         .current()
         .and_then(|item| {
             item.media_sources.iter().find(|source| {
-                source.id.as_deref().map(str::trim) == Some(selected.media_source_id.as_str())
+                source.playback_source_id() == Some(selected.media_source_id.as_str())
             })
         })
         .ok_or_else(|| anyhow::anyhow!("请选择视频源"))?;
@@ -73,10 +73,7 @@ pub(super) fn selected_playback(
         .selected_media_source()
         .ok_or_else(|| "请选择视频源".to_string())?;
     let media_source_id = source
-        .id
-        .as_deref()
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
+        .playback_source_id()
         .ok_or_else(|| "所选视频源缺少 ID，无法获取播放地址".to_string())?
         .to_string();
     let title = if detail.is_movie() {

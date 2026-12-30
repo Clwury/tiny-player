@@ -285,7 +285,9 @@ impl DemuxPacketCacheState {
         };
         self.disk_cache_writable = disk_cache_requested && self.disk_cache.is_some();
         self.disk_config_generation = self.disk_config_generation.wrapping_add(1);
-        self.pending_disk_config = Some(cache_config);
+        self.pending_disk_config =
+            (disk_cache_requested || self.disk_cache.is_some() || self.disk_worker_active)
+                .then_some(cache_config);
         // The disk worker creates/resizes files and restores out-of-budget
         // payloads without holding this mutex or blocking the coordinator.
         self.trim_to_limit();

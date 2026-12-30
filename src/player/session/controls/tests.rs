@@ -154,7 +154,7 @@ fn seek_uses_authoritative_cache_ranges_and_preserves_position_precision() {
                 Some(Ok(()))
             },
         );
-        assert!(update.report_progress);
+        assert!(!update.report_progress);
         assert_eq!(session.timeline.pending_seek_position, Some(target));
         assert_eq!(session.timeline.position, Some(target));
         assert_eq!(session.timeline.pending_seek_keeps_frame, cached);
@@ -210,13 +210,13 @@ fn relative_seek_prefers_preview_then_pending_then_position_and_clamps_to_durati
         );
         Some(Ok(()))
     });
-    assert!(first.report_progress);
+    assert!(!first.report_progress);
     session.dispatch_control(PlaybackIntent::SeekRelative(-10.0), |_| {
         panic!("early seek")
     });
     assert_eq!(session.timeline.queued_seek_position, Some(80.0));
     session.timeline.pending_seek_position = None;
-    session.video_frame_presented();
+    session.video_frame_presented(Some(90.0));
     let update = session.dispatch_control(PlaybackIntent::SeekRelative(-200.0), |effect| {
         assert_eq!(
             effect.command,
@@ -227,7 +227,7 @@ fn relative_seek_prefers_preview_then_pending_then_position_and_clamps_to_durati
         );
         Some(Ok(()))
     });
-    assert!(update.report_progress);
+    assert!(!update.report_progress);
     assert!(session.timeline.queued_seek_position.is_none());
 }
 
@@ -251,12 +251,12 @@ fn shortcut_repeats_accumulate_until_the_target_frame_is_displayed_or_the_deadli
             30.0 / 90.0
         );
         let early = started + Duration::from_millis(100);
-        session.video_frame_presented();
+        session.video_frame_presented(None);
         assert!(session.take_due_relative_seek(early).is_none());
         let due = if display {
             apply_playback_restart_to_timeline(&mut session.timeline);
             assert!(session.take_due_relative_seek(early).is_none());
-            session.video_frame_presented();
+            session.video_frame_presented(Some(40.0));
             early
         } else {
             assert!(
@@ -278,7 +278,7 @@ fn shortcut_repeats_accumulate_until_the_target_frame_is_displayed_or_the_deadli
             );
             Some(Ok(()))
         });
-        assert!(update.report_progress);
+        assert!(!update.report_progress);
         assert!(session.take_due_relative_seek(due).is_none());
         assert_eq!(session.timeline.pending_seek_position, Some(30.0));
     }
@@ -298,7 +298,7 @@ fn shortcut_reversal_before_presentation_cancels_the_repeat_even_after_a_keyfram
         });
         assert_eq!(session.timeline.queued_seek_position, expected);
     }
-    session.video_frame_presented();
+    session.video_frame_presented(Some(38.5));
     assert!(session.take_due_relative_seek(Instant::now()).is_none());
 }
 
@@ -320,7 +320,7 @@ fn precise_seek_or_end_supersedes_queued_shortcut_target() {
                 },
                 |_| Some(Ok(())),
             );
-            assert!(update.report_progress);
+            assert!(!update.report_progress);
         }
         assert!(
             session
@@ -352,7 +352,7 @@ fn track_failures_keep_choices_and_subtitle_resources_and_success_returns_effect
             effect.command,
             BackendCommand::SetSubtitleTrack {
                 track: None,
-                position_seconds: 12.3456789
+                position_seconds: 2.5
             }
         );
         Some(Ok(()))
@@ -395,7 +395,7 @@ fn subtitle_cycle_includes_off_in_both_directions_and_keeps_external_metadata() 
                     effect.command,
                     BackendCommand::SetSubtitleTrack {
                         track,
-                        position_seconds: 12.3456789,
+                        position_seconds: 2.5,
                     }
                 );
                 assert!(!effect.discard_frames);

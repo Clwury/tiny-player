@@ -384,12 +384,19 @@ impl PlaybackSessionController {
             .map(|seek| seek.position)
     }
 
-    pub(in crate::player) fn video_frame_presented(&mut self) {
+    /// Return true once for the first timestamped frame of a successful seek.
+    pub(in crate::player) fn video_frame_presented(&mut self, position: Option<f64>) -> bool {
         // PlaybackRestart marks a decoded frame. Let the asynchronous
         // presenter actually display it before the next discard_pending.
         if self.timeline.pending_seek_position.is_none() {
             self.controls.fast_seek = None;
         }
+        let Some(position) = position.and_then(crate::player::model::time::valid_playback_time)
+        else {
+            return false;
+        };
+        self.report_position = Some(position);
+        std::mem::take(&mut self.report_after_seek)
     }
 
     pub(in crate::player) fn take_due_relative_seek(
@@ -456,8 +463,8 @@ impl PlaybackSessionController {
             self.timeline.position,
             position,
         );
-        // Native dispatch is synchronous. Commit or roll back before yielding to
-        // the page, preserving its previous observable post-command state.
+        // Acceptance updates the slider immediately. The worker can still fail
+        // or be superseded before it produces a frame.
         let result = execute(ControlCommand {
             command: BackendCommand::Seek {
                 position_seconds: position,
@@ -474,6 +481,7 @@ impl PlaybackSessionController {
                 position,
             });
         if success {
+            self.report_after_seek = true;
             self.timeline.ended = false;
             self.timeline.position = Some(position);
             self.timeline.buffered_until = if cached {
@@ -494,7 +502,6 @@ impl PlaybackSessionController {
         }
         ControlUpdate {
             notify: true,
-            report_progress: success,
             ..Default::default()
         }
     }
@@ -508,8 +515,7 @@ impl PlaybackSessionController {
     ) -> ControlUpdate {
         let position_seconds = self
             .timeline
-            .progress_drag_position
-            .or(self.timeline.queued_seek_position)
+            .queued_seek_position
             .or(self.timeline.position)
             .unwrap_or(0.0);
         let command = match kind {

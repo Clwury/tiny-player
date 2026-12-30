@@ -50,6 +50,17 @@ cargo run -p tiny-playback --locked --example headless -- /path/to/video.avi
 
 示例仅使用公开接口，在最多 30 秒内消费视频帧，不创建窗口。Linux 和 Windows 的 YUV/HDR 视频仍可能使用 Vulkan/libplacebo。macOS 的默认目的地输出 BGRA，若选择 VideoToolbox 则需要显式回传。窗口使用 `VideoDestination::core_video()`。
 
+## 播放页加载图标
+
+调试日志中的 `playback loader changed` 来自播放页绘制路径。`reasons` 同时列出参与本次
+显示决策的条件。`switching_episode` 表示切集，`missing_frame` 表示尚无可见画面，
+`buffering` 表示后端缓冲，`seek` 表示跳转且没有保留旧画面，`cache` 和 `output`
+分别表示缓存暂停和输出再缓冲。用户主动暂停会屏蔽后两项。片尾只保留切集提示，错误优先显示。
+
+原因集合变化时记录 `previous` 和该组合持续的 `previous_ms`。`reasons=None` 表示本次绘制
+已收起图标，若错误替换了图标则 `showing_error=true`。相同组合持续期间不重复记录。
+页面销毁可能没有最后一次收起记录。该日志描述应用提交的界面状态，不能确认屏幕合成结果。
+
 ## 输出再缓冲状态
 
 引擎通过 `OutputRebufferingChanged` 独立上报输出再缓冲等待。即使输入缓存没有触发暂停，
@@ -57,6 +68,23 @@ cargo run -p tiny-playback --locked --example headless -- /path/to/video.avi
 缓存回填、首帧和 `Buffering(false)` 不会提前清除此状态，输出满足恢复条件并完成音频预填后
 才结束等待。内部音频重对齐或解码恢复取消旧的再缓冲等待时，即使保留会话 ID，
 也会通知播放页清除该等待；用户跳转更换会话时按新会话重新上报状态，播放结束或失败时清除等待。
+
+## 起播音画同步等待
+
+在调试日志中查找 `FFmpeg output gate initial-sync decision`，按 `session_id`、
+`seek_generation` 和 `target` 区分各次尝试。`sync_elapsed_ms` 从本次首次检查音画同步条件
+开始计时，`reason_elapsed_ms` 表示当前 `blocked_on` 已持续多久。原因改变时，
+`previous_reason` 和 `previous_reason_ms` 给出前一段等待及其时长。计时使用单调时钟，
+调度器重置或跳转代次、目标变化时重新开始。取消时最后一段等待可能没有结束记录。
+
+例如，`no_video_frame` 表示输出队列还没有可用画面，期间可能正在下载、解封装或解码。
+随后出现 `demux_cache` 表示正在等待缓存条件满足，可对照 `initial_prefetch_target_ms`
+和以纳秒计的 `demux_min`。`none` 表示允许开始音画提交，首帧渲染仍需查看展示器日志。
+这些时间只覆盖输出端的观察区间，不能直接当作点击到首帧耗时。
+
+等待原因、音视频起点、预取目标或跳转代次改变时立即记录。仅缓冲量、唤醒来源或
+`output_generation` 变化时，每隔至少 500 ms 汇总一次，使用当次检查的最新值。
+音频包入队也会更新 `output_generation`，不能用它统计跳转次数。
 
 ## Demux 慢读日志
 
@@ -115,6 +143,10 @@ VA-API 映射及硬件渲染失败会继续消耗当前播放的候选列表，�
 `off` 强制软件解码，
 `vulkan` 或 `force-vulkan` 强制 Vulkan 硬解并禁止显式软解回退。
 软件解码后的常见 YUV 帧仍经由 Vulkan/libplacebo 处理。
+
+Linux 上，libplacebo 自建设备的渲染器可在同一进程内复用已编译的着色器等对象，减少切集时的重复编译。缓存绑定到首个有效的 GPU UUID，标识未知、设备不同或导入 FFmpeg 解码设备时跳过。缓存对象数据总量上限为 1 MiB，单个对象上限为 256 KiB，另有管理开销。该缓存不保留视频帧或 Vulkan 设备，不写入磁盘，退出应用后释放。
+
+Linux 实验选项 `TINY_PLAYER_VAAPI_PREWARM=1` 默认关闭。在窗口中通过 HTTP(S) 续播 VA-API 回传的 8 位 H.264 视频时，若流信息与初始视口已知且符合 SDR 条件，播放器可在首次画面到达前利用渲染线程预热上述缓存。每个进程最多尝试一次。临时渲染器按两个方向的缩放比例处理一张 256×256 的 NV12 黑帧，结果不会提交给窗口或计入播放进度。真实帧和设备预热优先于未开始的任务。已进入驱动的调用无法中断，快速起播、退出或改变窗口大小时可能增加延迟。不同的缩放滤镜、设备和色彩设置可能导致缓存未命中。取消该变量即可禁用。
 
 Linux 新增显式 `HardwareDecodeMode::ForceVaapi`（配置值 `force_vaapi`）：
 `TINY_HWDEC=vaapi`、`force-vaapi` 或 `vaapi-copy` 选择 VA-API 回传路径。
@@ -220,6 +252,12 @@ GPUI 播放页只保留一个待处理的通知。播放中若 40 ms 没有视�
 Dolby Vision Profile 5 的源亮度范围和 Level 1 场景亮度分别处理。参考 [mpv 0.42 的 FFmpeg 元数据映射](https://github.com/mpv-player/mpv/blob/b0841e8c4d156b8403dc1876c4cbd9011eb583f3/video/mp_image.c#L1209-L1224)，引擎从 [FFmpeg 扩展块](../crates/tiny-playback/src/ffmpeg_dovi.rs)或[当前帧的 RPU](../crates/tiny-playback/src/libplacebo/dovi.rs)读取最大、平均 PQ 码值，除以 4095 后写入 libplacebo 的 `max_pq_y` 和 `avg_pq_y`。仅接受非零平均值及顺序正确的 12 位亮度数据。有有效数据时跳过该帧的 GPU 峰值统计，保留重塑、色调映射、色域映射和抖动。场景亮度来自片源，可能与 GPU 估算的明暗效果有差异。
 
 HDR10 和缺少有效 Level 1 的 Profile 5 帧继续使用峰值检测，不复用上一场景的 Level 1。延迟检测结果尚未就绪时，libplacebo 可沿用已有亮度信息。片头、跳转或明暗突变后，亮度调整可能短暂滞后。SDR 不启用延迟峰值检测。Linux DMA-BUF、Windows D3D11 共享纹理及 BGRA 回读路径共用这套设置。[Linux 全屏过渡](gpui-video-dmabuf.md#全屏切换)单独调整纹理尺寸与缩放滤镜。
+
+## 播放页画面交付间隔
+
+开启 DEBUG 诊断后，播放页用单调时钟观察接收到不同画面的时间间隔。已有首帧后，若轮询发现至少 500 ms 没有新画面，记录一次 `video delivery gap`，`delivered=false`。收到下一张不同画面时记录 `delivered=true` 和完整间隔。若页面本身长时间没有轮询，可能只有后一条。`empty_polls` 是这段时间内未收到新画面的轮询次数。队列、渲染和缓存标记仅描述采样时刻，`dropped_total` 是输出累计值。
+
+等待首帧、用户暂停、跳转、切集、结束和清空画面会中断计时。缓存暂停与输出再缓冲仍参与观察。低帧率、后台窗口、页面调度和媒体供给都可能产生长间隔。该日志不能单独证明解码丢帧、网络中断或屏幕停顿。诊断复用现有轮询，不触发重绘或恢复操作。
 
 ## 视频渲染分阶段计时
 

@@ -10,22 +10,16 @@ impl SeriesDetailModel {
 
     pub(crate) fn selected_media_source_index(&self) -> Option<usize> {
         let sources = self.selected_media_sources()?;
-        self.manual_video_version
-            .as_ref()
-            .and_then(|version| version.find_source(sources))
-            .or_else(|| {
-                if self.is_resume_playback_item_selected() {
-                    // Like Tsukimi, restore the version matcher or use the first
-                    // PlaybackInfo source. Resume.Id identifies an item, not its
-                    // previously selected version on servers that group versions.
-                    self.resume_video_version
-                        .as_ref()
-                        .and_then(|version| version.find_source(sources))
-                        .or_else(|| (!sources.is_empty()).then_some(0))
-                } else {
-                    preferred_media_source_index(sources)
-                }
-            })
+        let manual = self.manual_video_version.as_ref();
+        let selection = if self.is_resume_playback_item_selected() {
+            crate::media::SourceSelection::Resume {
+                manual,
+                history: self.resume_video_version.as_ref(),
+            }
+        } else {
+            crate::media::SourceSelection::Detail { manual }
+        };
+        selection.index(sources)
     }
 
     pub(crate) fn resume_media_item_id(&self) -> Option<&str> {
@@ -105,7 +99,7 @@ impl SeriesDetailModel {
         let source = self.selected_media_source()?;
         Some(PlaybackTrackPreferenceKey {
             item_id: source.playback_item_id(&item.id).to_string(),
-            media_source_id: source.id.clone()?,
+            media_source_id: source.playback_source_id()?.into(),
         })
     }
 
@@ -143,8 +137,8 @@ impl SeriesDetailModel {
             && self.selected_playback_item().is_some()
             && self
                 .selected_media_source()
-                .and_then(|source| source.id.as_deref())
-                .is_some_and(|id| !id.trim().is_empty())
+                .and_then(MediaSource::playback_source_id)
+                .is_some()
     }
 
     pub(crate) fn selected_media_source_label(&self) -> String {
@@ -186,20 +180,4 @@ impl SeriesDetailModel {
             .map(|stream| stream.display_title_label(index))
             .unwrap_or_else(|| "无字幕".to_string())
     }
-}
-
-fn preferred_media_source_index(sources: &[MediaSource]) -> Option<usize> {
-    if sources.is_empty() {
-        return None;
-    }
-
-    sources
-        .iter()
-        .position(MediaSource::is_default_source)
-        .or_else(|| {
-            sources
-                .iter()
-                .position(MediaSource::has_default_video_stream)
-        })
-        .or(Some(0))
 }

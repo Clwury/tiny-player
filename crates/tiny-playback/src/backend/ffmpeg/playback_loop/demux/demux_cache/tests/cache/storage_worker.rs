@@ -569,6 +569,53 @@ fn stale_disk_write_after_disable_keeps_the_original_packet() {
 }
 
 #[test]
+fn memory_only_session_starts_storage_worker_on_first_disk_request() {
+    let (_dir, mut config, shared) = fixture(false);
+    // The fixture normally drives storage manually. Exercise production startup here.
+    shared.state.lock().unwrap().disk_worker_active = false;
+    let cache = DemuxPacketCache {
+        shared: Arc::clone(&shared),
+        handle: None,
+    };
+    shared.start_storage_worker().unwrap();
+    if shared.state.lock().unwrap().disk_cache.is_some() {
+        // The environment override can opt this process into disk caching.
+        assert!(shared.disk_worker_started.load(Ordering::Acquire));
+        return;
+    }
+    assert!(!shared.disk_worker_started.load(Ordering::Acquire));
+    cache.apply_cache_config(config.clone());
+    assert!(!shared.disk_worker_started.load(Ordering::Acquire));
+    assert!(shared.state.lock().unwrap().pending_disk_config.is_none());
+    config.disk_cache = true;
+    cache.apply_cache_config(config.clone());
+    let wait = |ready: fn(&DemuxPacketCacheState) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !ready(&shared.state.lock().unwrap()) {
+            assert!(
+                Instant::now() < deadline,
+                "disk configuration did not settle"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    wait(|state| state.disk_cache_writable && state.disk_worker_active);
+    assert!(shared.disk_worker_started.load(Ordering::Acquire));
+    append_packets(&shared, 20);
+    wait(|state| state.disk_cached_bytes > 0);
+    config.disk_cache = false;
+    cache.apply_cache_config(config.clone());
+    wait(|state| !state.disk_cache_writable && state.pending_disk_config.is_none());
+    assert!(shared.state.lock().unwrap().disk_worker_active);
+    assert_worker_supplies_packet(&cache, 0);
+    config.disk_cache = true;
+    cache.apply_cache_config(config);
+    wait(|state| state.disk_cache_writable && state.pending_disk_config.is_none());
+    assert_worker_supplies_packet(&cache, 1);
+    assert_accounting(&shared.state.lock().unwrap());
+}
+
+#[test]
 fn real_storage_worker_wakes_readers_and_releases_the_session_on_shutdown() {
     let (_dir, _, shared) = fixture(true);
     append_packets(&shared, 20);

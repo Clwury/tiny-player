@@ -26,7 +26,7 @@ fn prepared_failure_closes_without_reporting_and_cannot_restart() {
 #[test]
 fn first_restart_reports_grouped_queue_tracks_and_precise_telemetry() {
     let mut session = Session::new();
-    session.telemetry.drag_position = Some(3.1234567);
+    session.telemetry.position = Some(3.1234567);
     session.telemetry.user_paused = true;
     let started = session.dispatch(ReportingIntent::Restart);
     assert!(started.started);
