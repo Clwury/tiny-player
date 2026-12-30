@@ -1,6 +1,23 @@
 use super::*;
 
 impl PlaybackPipelineState {
+    // The EOF drain loops can own the coordinator for the rest of playback.
+    // Service stream errors there too, without delaying stop or seek.
+    pub(in super::super::super) fn audio_stream_retry_pending(
+        &mut self,
+        control: &FfmpegControl,
+    ) -> std::result::Result<bool, String> {
+        #[cfg(target_os = "linux")]
+        if !control.should_interrupt()
+            && let Some(output) = self.audio_output.as_mut()
+        {
+            return output.service_stream_failure();
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = control;
+        Ok(false)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(in super::super::super) fn service_audio_output_state_machine(
         &mut self,

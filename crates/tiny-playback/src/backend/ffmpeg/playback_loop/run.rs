@@ -580,6 +580,9 @@ pub(in crate::backend::ffmpeg) fn run_ffmpeg_playback(
             {
                 continue;
             }
+            if pipeline.audio_stream_retry_pending(&control)? {
+                continue;
+            }
 
             if let Some(error) = video_output_queue.take_hardware_render_error(session.id()) {
                 service_with_auto_fallback!(Err::<(), _>(error));
