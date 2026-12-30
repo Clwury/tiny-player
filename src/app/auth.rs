@@ -370,6 +370,8 @@ impl TinyApp {
         playback_page: gpui::Entity<crate::player::PlaybackPage>,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        self.playback_trim.cancel();
         let token = self
             .shell
             .mount_playback(playback_page.clone())
@@ -403,6 +405,8 @@ impl TinyApp {
             page.apply_playback_update(update, cx);
         });
         self.shell.return_home();
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        self.schedule_playback_trim(cx);
         cx.notify();
     }
 
